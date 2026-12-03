@@ -49,19 +49,24 @@ ROBOT=ver3 python teleop.py    # Ver.3 arms on the G1 code (first test, kept as 
 | `G1_URDF` | none | G1 URDF, needed for `ROBOT=g1` |
 
 ### Real robot (`real/`)
-`real/quest_to_real.py` runs the `sim/robonex_ver3` teleop and sends the 10 arm joint angles over UDP (port 47021) to
-`robonex_rl_lab/deploy/etc/mujoco_real_bridge/mujoco_to_real.py --remote`. That program owns CAN and every motor
-safety step (preflight, Enter confirmation, move to zero, 0.10 rad/s speed limit, joint limits, hold when targets
-stop, brake and stop); `quest_to_real.py` opens no CAN bus. The robot operator runs the robot side.
+The laptop runs `real/quest_to_real.py` (the `sim/robonex_ver3` teleop) and sends the 10 arm joint angles over UDP
+(port 47021) to `real/arm_bridge.py` on the robot computer, which owns CAN and every motor safety step: preflight,
+Enter confirmation, move to zero, speed limit, joint limits, hold when targets stop, safety stops, brake and stop.
+`arm_bridge.py` needs only `robonex-sdk-python` (`real/requirements.txt`); its safety code is copied from
+`robonex_rl_lab/deploy` (`mujoco_to_real.py`, `sim2real/safety.py`, `sim2real/bench.py`, f7f064e), arms only.
 ```bash
-# robot computer (CAN), in robonex_rl_lab/deploy
-python3 etc/mujoco_real_bridge/mujoco_to_real.py --motor-id arms --allow-placeholder-limits --remote <laptop IP>
+# robot computer (CAN), once
+cd robonex_xr_teleoperate/real && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python arm_bridge.py --remote <laptop IP> --dry-run   # plan only, no CAN
+.venv/bin/python arm_bridge.py --remote <laptop IP>             # --arm left|right for one arm
 # laptop
-cd real && python quest_to_real.py --robot-host <robot computer IP>
-python quest_to_real.py --self-test   # loopback check, no robot
+cd real && ../.venv/bin/python quest_to_real.py --robot-host <robot computer IP>
+../.venv/bin/python quest_to_real.py --self-test   # loopback check, no robot
 ```
+Tracking runs at up to 2.0 rad/s, 5.0 rad/s^2 (overspeed stop 3.0 rad/s); automatic moves to zero at 0.5 rad/s.
+Ctrl-C on the robot computer (or its SSH session closing) moves the arms to zero, then stops the motors; Ctrl-C again
+stops at once. A safety stop stops at once. `test_arm_bridge.py` runs the whole flow on fake motors.
 While the robot holds it asks for its current pose (sync); the sim arms jump there and hold, then grip moves them.
-Needs a `robonex_rl_lab` checkout next to this repo (or `ROBONEX_RL_LAB_ROOT`) for `slider_link.py`.
 
 Ver.3 joint limits come from `ver3_constants.json` (arm ranges measured on the robot, robonex_description 4b36c18).
 They are single-joint ranges; IK collision avoidance keeps the arms off the body and each other, but not the links of
@@ -77,7 +82,10 @@ Laptop Wi-Fi power save adds 100-250 ms stalls; turn it off on that connection
 robonex_xr_teleoperate/
 ├── README.md
 ├── real/
-│   └── quest_to_real.py        # sim/robonex_ver3 teleop -> UDP -> rl_lab mujoco_to_real.py -> arm motors
+│   ├── quest_to_real.py        # laptop: sim/robonex_ver3 teleop -> UDP arm targets
+│   ├── arm_bridge.py           # robot computer: UDP targets -> arm motors 16-25, safety, zero on stop
+│   ├── safety.py, slider_link.py  # copied from robonex_rl_lab deploy (motor safety, UDP packets)
+│   └── test_arm_bridge.py      # whole flow on fake motors
 └── sim/                        # Quest 3 -> MuJoCo arm teleop
     ├── robonex_ver3/           # RoboNex Ver.3: server.py, index.html, teleop.py, ik.py, robot.py, ik_demo.py
     └── unitree_g1/             # G1 (default) and Ver.3 via ROBOT=ver3

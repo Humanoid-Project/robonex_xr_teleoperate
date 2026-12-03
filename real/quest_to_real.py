@@ -1,13 +1,12 @@
 """Quest 3 -> real RoboNex Ver.3 arms.
 
 Runs the sim/robonex_ver3 teleop on this computer and sends its arm joint angles (= motor positions, same
-joints, axes and zeros as the deploy model) over UDP to robonex_rl_lab's mujoco_to_real.py --remote.
-That program owns the CAN buses and every motor safety step: preflight zero check, Enter confirmation,
-move to zero, speed / acceleration limiter, joint limits, hold when targets stop, brake and stop.
+joints, axes and zeros as the robonex_description model) over UDP to arm_bridge.py on the robot computer.
+arm_bridge.py owns the CAN buses and every motor safety step: preflight check, Enter confirmation,
+move to zero, speed / acceleration limiter, joint limits, hold when targets stop, return to zero and stop.
 This file opens no CAN bus.
 
-  robot computer:  python3 deploy/etc/mujoco_real_bridge/mujoco_to_real.py --motor-id arms \
-                       --allow-placeholder-limits --remote <this computer>
+  robot computer:  python arm_bridge.py --remote <this computer>
   this computer:   python quest_to_real.py --robot-host <robot computer>
   check, no robot: python quest_to_real.py --self-test
 """
@@ -19,8 +18,6 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "sim" / "robonex_ver3"))
-RL_LAB = Path(os.environ.get("ROBONEX_RL_LAB_ROOT", REPO.parent / "robonex_rl_lab"))
-sys.path.insert(0, str(RL_LAB / "deploy" / "etc" / "mujoco_real_bridge"))
 
 import mujoco
 import mujoco.viewer
@@ -29,7 +26,7 @@ import teleop
 from robot import ARM_JOINTS, load_model
 from slider_link import TargetSender
 
-VARIANT = "ver3"       # robot_defs VER3.name; mujoco_to_real.py drops packets of another variant
+VARIANT = "ver3"       # arm_bridge.py (and mujoco_to_real.py) drop packets of another variant
 STATUS_FRESH_S = 0.5   # robot status older than this is ignored (it is sent every 0.1 s)
 
 

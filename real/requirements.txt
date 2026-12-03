@@ -1,0 +1,2 @@
+# Robot computer (arm_bridge.py). The laptop side uses ../sim/robonex_ver3/requirements.txt.
+robonex-sdk-python[can] @ git+https://github.com/Humanoid-Project/robonex_sdk_python.git@v3.5.0
