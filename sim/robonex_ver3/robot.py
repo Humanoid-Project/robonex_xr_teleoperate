@@ -15,7 +15,7 @@ PKG = os.path.join(DESCRIPTION, "robots", "ver3_description")
 URDF = os.path.join(PKG, "urdf", "ver3_description.urdf")
 
 # 5 joints per arm, motor IDs 16-20 left, 21-25 right.
-# wrist_roll turns about the forearm; the SDK calls it wrist_yaw.
+# wrist_roll turns about the forearm.
 ARM_JOINTS = {s: [f"{s}_shoulder_pitch_joint", f"{s}_shoulder_roll_joint",
                   f"{s}_shoulder_yaw_joint", f"{s}_elbow_joint", f"{s}_wrist_roll_joint"]
               for s in SIDES}
@@ -27,12 +27,11 @@ SHOULDER_BODY = {s: f"{s}_shoulder_center" for s in SIDES}
 ARM_ROOT = "shoulder_pitch_link"   # this link and everything below it belongs to the arm
 ARM_COLLISION_BODIES = {s: [f"{s}_{n}" for n in ("shoulder_yaw_link", "elbow_link", "wrist_roll_link")]
                         for s in SIDES}
-# URDF limits are +-180 deg placeholders; the SDK command limits live in ver3_constants.json.
-# NO_LIMITS=1 keeps the +-180 deg placeholders: a sim-only test of the motion without the provisional
-# limits (elbow +-35 deg, shoulder pitch +-100 deg). Arm-body collision avoidance still applies.
-NO_LIMITS = os.environ.get("NO_LIMITS") == "1"
+# URDF limits are +-180 deg placeholders; the SDK command limits live in ver3_constants.json
+# (arms measured on the robot since robonex_description 4b36c18). They are single-joint ranges, so the
+# IK's arm-body collision avoidance still matters.
 with open(os.path.join(PKG, "config", "ver3_constants.json")) as f:
-    JOINT_LIMITS = {} if NO_LIMITS else json.load(f)["provisional_limits"]
+    JOINT_LIMITS = json.load(f)["provisional_limits"]
 HEADSET_CAMERA = {"lookat": [0.2, 0, 0.0], "distance": 1.1, "elevation": -65}   # behind the robot, looking down
 
 
@@ -70,9 +69,8 @@ if __name__ == "__main__":
         print(f"{s}: shoulder {sh.round(3)} upper {np.linalg.norm(el - sh):.3f} m "
               f"forearm {np.linalg.norm(wr - el):.3f} m")
         for j in ARM_JOINTS[s]:
-            r = m.jnt_range[m.joint(j).id]
             assert m.jnt_limited[m.joint(j).id]
-            assert np.allclose(r, [-np.pi, np.pi], atol=1e-3) if NO_LIMITS else np.allclose(r, JOINT_LIMITS[j]), (j, r)
+            assert np.allclose(m.jnt_range[m.joint(j).id], JOINT_LIMITS[j])
     # Shoulder centre lies on the yaw axis (x 0.01) at roll-axis height (z 0.166) at zero pose.
     assert np.allclose(d.body("left_shoulder_center").xpos[[0, 2]], [0.0099, 0.1658], atol=2e-3)
-    print("OK (joint limits off: +-180 deg)" if NO_LIMITS else "OK")
+    print("OK")

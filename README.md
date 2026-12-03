@@ -31,7 +31,6 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 365 -keyout certs/key.pem -out c
 ```bash
 cd sim/robonex_ver3
 python teleop.py               # RoboNex Ver.3, SDK joint limits from ver3_constants.json
-NO_LIMITS=1 python teleop.py   # sim-only test without those limits (the real robot cannot follow)
 
 cd sim/unitree_g1
 export G1_URDF=/path/to/g1_dex1_urdf/g1_29dof_mode_15_with_dex1_1.urdf   # Unitree asset, meshes/ beside it
@@ -48,12 +47,10 @@ ROBOT=ver3 python teleop.py    # Ver.3 arms on the G1 code (first test, kept as 
 | `ROBOT` | `g1` | `g1` or `ver3` (`unitree_g1` only) |
 | `ROBONEX_DESCRIPTION_ROOT` | sibling `robonex_description` | robonex_description checkout (Ver.3) |
 | `G1_URDF` | none | G1 URDF, needed for `ROBOT=g1` |
-| `NO_LIMITS` | off | `1` drops the Ver.3 provisional limits (`robonex_ver3` only) |
 
-Ver.3 joint limits come from `ver3_constants.json`: the elbow moves only +-35 deg around 90 deg bent, so the robot arm
-never straightens, and shoulder pitch stops at +-100 deg, so the upper arm rises only ~10 deg above horizontal.
-With `NO_LIMITS=1` collision avoidance still keeps the arms off the body and each other, but not the links of one arm
-off each other.
+Ver.3 joint limits come from `ver3_constants.json` (arm ranges measured on the robot, robonex_description 4b36c18).
+They are single-joint ranges; IK collision avoidance keeps the arms off the body and each other, but not the links of
+one arm off each other.
 Laptop Wi-Fi power save adds 100-250 ms stalls; turn it off on that connection
 (`nmcli con modify <wifi> 802-11-wireless.powersave 2`, then reconnect).
 

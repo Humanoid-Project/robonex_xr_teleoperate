@@ -14,7 +14,7 @@ from ik import ArmIK, pose
 from robot import ARM_JOINTS, load_model
 
 RATE = 50           # Hz, same loop rate the teleop will use
-RADIUS = 0.05       # m (ver3 reach: 29 cm arm, elbow only +-35 deg)
+RADIUS = 0.05       # m (10 cm: max error 2.65 cm with the 4b36c18 limits, 2026-12-03)
 PERIOD = 4.0        # s per circle
 CIRCLE_S = 8.0      # two circles
 FAR_S = 3.0         # then reach for a point 1 m ahead
@@ -37,8 +37,7 @@ def run(show=False):
         t = k / RATE
         if t < CIRCLE_S:  # circle in the y-z plane, starting at the home position
             a = 2 * np.pi * t / PERIOD
-            # Swings outward (-y for the right arm): ver3 shoulder yaw stops 29 deg inward (CAD limit).
-            goal = center + RADIUS * np.array([0, np.cos(a) - 1, np.sin(a)])
+            goal = center + RADIUS * np.array([0, np.cos(a) - 1, np.sin(a)])   # outward from home
         else:
             goal = center + np.array([1.0, 0, 0])
         q = ik.step({"right": pose(goal, wxyz)}, 1 / RATE)
