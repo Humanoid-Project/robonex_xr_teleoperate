@@ -232,7 +232,8 @@ class Teleop:
         return self.ik.step(targets, dt, elbows)
 
 
-def control_loop(model, data, viewer=None, seconds=None):
+def control_loop(model, data, viewer=None, seconds=None, on_tick=None):
+    """on_tick(teleop, qpos) runs after every IK step (real/quest_to_real.py sends qpos to the motors)."""
     teleop = Teleop(model, mode="relative" if "--relative" in sys.argv else "absolute")
     ik = teleop.ik
     print(f"mode: {teleop.mode}")
@@ -251,6 +252,8 @@ def control_loop(model, data, viewer=None, seconds=None):
         fresh = tick - msg.get("recv", -1e9) < STALE_S
         data.qpos[:] = teleop.step(msg, fresh)
         mujoco.mj_forward(model, data)
+        if on_tick is not None:
+            on_tick(teleop, data.qpos)
         if viewer is not None:
             viewer.sync()
         for s in ik.sides:
