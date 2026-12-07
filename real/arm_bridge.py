@@ -58,12 +58,15 @@ ARM_GAINS = {
     "wrist_roll": (10.0, 0.5),
 }
 # Teleop tracking, tested on the robot 2026-12-03: 2.0 / 10 tripped overspeed on ID 23 (3.98 rad/s);
-# 2.0 / 5.0 / 3.0 ran after that; 2026-12-07 raised to 8.0 / 5.0 for less lag (not yet run on the robot).
+# 2.0 / 5.0 / 3.0 ran after that. 2026-12-07 logs at 2.0 / 8.0: target -> motor lag ~150 ms, ~65 % of it this
+# limiter; ID 23 snagged (command - actual 19 deg) and sprang to 9.3 rad/s. So: speed = the laptop IK cap (3.0),
+# accel 15, overspeed kept, tracking-error stop 25 -> 12 deg (normal runs: p95 ~3, max 6.6 deg at 2.0 rad/s).
 # Overspeed stays far below the MIT velocity encoding range (RS10P +-13, others +-33..50 rad/s).
-# mujoco_to_real.py uses 0.10 / 0.25 and overspeed 2.0.
-MAX_SPEED = 2.0       # rad/s
-MAX_ACCEL = 8.0       # rad/s^2
+# mujoco_to_real.py uses 0.10 / 0.25, overspeed 2.0, max error 25.
+MAX_SPEED = 3.0       # rad/s (sim/robonex_ver3/ik.py MAX_JOINT_SPEED)
+MAX_ACCEL = 15.0      # rad/s^2
 OVERSPEED = 5.0       # rad/s measured -> safety stop
+MAX_ERROR_DEG = 12.0  # limited command - measured position -> safety stop
 # Automatic moves to zero (start and stop) go slower: nobody is steering them.
 ZERO_SPEED = 0.5      # rad/s
 ZERO_ACCEL = 2.0      # rad/s^2
@@ -96,7 +99,7 @@ def parse_args(argv=None):
     args.zero_tolerance_deg = 3.0
     args.limit_margin_deg = 3.0
     args.feedback_timeout = 0.30
-    args.max_error_deg = 25.0
+    args.max_error_deg = MAX_ERROR_DEG
     args.max_temp = 70.0
     args.brake_time = 0.20
     return args
@@ -127,7 +130,8 @@ def print_plan(args, motor_ids, hard_limits):
     print(f"Selected    : {format_ids(motor_ids)} ({len(motor_ids)} motors)")
     print(f"targets     : quest_to_real.py on {args.remote} (UDP)")
     print(f"track speed : {args.max_speed:.3f} rad/s ({math.degrees(args.max_speed):.1f} deg/s), "
-          f"accel {args.max_accel:.3f} rad/s^2, overspeed stop {args.overspeed:.1f} rad/s")
+          f"accel {args.max_accel:.3f} rad/s^2, overspeed stop {args.overspeed:.1f} rad/s, "
+          f"tracking-error stop {args.max_error_deg:g} deg")
     print(f"zero moves  : {ZERO_SPEED:.3f} rad/s, accel {ZERO_ACCEL:.3f} rad/s^2")
     print(f"link loss   : hold after {TARGET_HOLD_AFTER:g} s without new targets, resume after the laptop syncs")
     print("stop        : Ctrl-C moves the arms to zero, then stops; Ctrl-C again stops at once")

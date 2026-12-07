@@ -63,7 +63,7 @@ cd robonex_xr_teleoperate/real && python3 -m venv .venv && .venv/bin/pip install
 cd real && ../.venv/bin/python quest_to_real.py --robot-host <robot computer IP>
 ../.venv/bin/python quest_to_real.py --self-test   # loopback check, no robot
 ```
-Tracking runs at up to 2.0 rad/s, 8.0 rad/s^2 (overspeed stop 5.0 rad/s); automatic moves to zero at 0.5 rad/s.
+Tracking runs at up to 3.0 rad/s, 15 rad/s^2 (overspeed stop 5.0 rad/s, tracking-error stop 12 deg); automatic moves to zero at 0.5 rad/s.
 Ctrl-C on the robot computer (or its SSH session closing) moves the arms to zero, then stops the motors; Ctrl-C again
 stops at once. A safety stop stops at once. `test_arm_bridge.py` runs the whole flow on fake motors.
 `quest_to_real.py` writes `real/logs/real_<time>.csv` (gitignored; `--no-log` turns it off): every sent tick
