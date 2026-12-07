@@ -32,7 +32,7 @@ ARM_COLLISION_BODIES = {s: [f"{s}_{n}" for n in ("shoulder_yaw_link", "elbow_lin
 # IK's arm-body collision avoidance still matters.
 with open(os.path.join(PKG, "config", "ver3_constants.json")) as f:
     JOINT_LIMITS = json.load(f)["provisional_limits"]
-HEADSET_CAMERA = {"lookat": [0.2, 0, 0.0], "distance": 1.1, "elevation": -65}   # behind the robot, looking down
+HEADSET_CAMERA = {"lookat": [0.35, 0, 0.05], "distance": 1.25, "elevation": -40}   # camera ~0.6 m behind, ~0.4 m above the head
 
 
 def _shoulder_centre(model, data, side):

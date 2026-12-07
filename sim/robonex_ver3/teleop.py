@@ -38,7 +38,8 @@ def headset_view(model):
     renderer = mujoco.Renderer(model, 480, 640)
     cam = mujoco.MjvCamera()
     cam.lookat[:] = HEADSET_CAMERA["lookat"]
-    cam.distance, cam.azimuth, cam.elevation = HEADSET_CAMERA["distance"], 0, HEADSET_CAMERA["elevation"]
+    cam.distance, cam.elevation = HEADSET_CAMERA["distance"], HEADSET_CAMERA["elevation"]
+    cam.azimuth = HEADSET_CAMERA.get("azimuth", 0)
 
     def render(data):
         renderer.update_scene(data, cam)

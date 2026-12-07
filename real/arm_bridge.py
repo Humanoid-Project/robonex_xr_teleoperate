@@ -58,10 +58,12 @@ ARM_GAINS = {
     "wrist_roll": (10.0, 0.5),
 }
 # Teleop tracking, tested on the robot 2026-12-03: 2.0 / 10 tripped overspeed on ID 23 (3.98 rad/s);
-# 2.0 / 5.0 is the setting after that. mujoco_to_real.py uses 0.10 / 0.25 and overspeed 2.0.
+# 2.0 / 5.0 / 3.0 ran after that; 2026-12-07 raised to 8.0 / 5.0 for less lag (not yet run on the robot).
+# Overspeed stays far below the MIT velocity encoding range (RS10P +-13, others +-33..50 rad/s).
+# mujoco_to_real.py uses 0.10 / 0.25 and overspeed 2.0.
 MAX_SPEED = 2.0       # rad/s
-MAX_ACCEL = 5.0       # rad/s^2
-OVERSPEED = 3.0       # rad/s measured -> safety stop
+MAX_ACCEL = 8.0       # rad/s^2
+OVERSPEED = 5.0       # rad/s measured -> safety stop
 # Automatic moves to zero (start and stop) go slower: nobody is steering them.
 ZERO_SPEED = 0.5      # rad/s
 ZERO_ACCEL = 2.0      # rad/s^2
