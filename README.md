@@ -64,8 +64,10 @@ cd real && ../.venv/bin/python quest_to_real.py --robot-host <robot computer IP>
 ../.venv/bin/python quest_to_real.py --self-test   # loopback check, no robot
 ```
 Tracking runs at up to 3.0 rad/s, 15 rad/s^2 (overspeed stop 5.0 rad/s, tracking-error stop 12 deg); automatic moves to zero at 0.5 rad/s.
-Ctrl-C on the robot computer (or its SSH session closing) moves the arms to zero, then stops the motors; Ctrl-C again
-stops at once. A safety stop stops at once. `test_arm_bridge.py` runs the whole flow on fake motors.
+Ctrl-C on the robot computer (or its SSH session closing) moves the arms to zero, then hanging straight down
+(shoulder roll 10 deg out), then stops the motors; Ctrl-C again
+stops at once. An overspeed or tracking-error stop holds the arms, then lowers them the same way; any other
+safety stop stops at once. `test_arm_bridge.py` runs the whole flow on fake motors.
 `quest_to_real.py` writes `real/logs/real_<time>.csv` (gitignored; `--no-log` turns it off): every sent tick
 (`sent`: target) and every robot status packet (`robot`: target, limited command, measured position, temperature; rad).
 While the robot holds it asks for its current pose (sync); the sim arms jump there and hold, then grip moves them.

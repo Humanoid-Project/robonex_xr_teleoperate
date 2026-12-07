@@ -3,18 +3,20 @@
 
 Based on robonex_rl_lab deploy/etc/mujoco_real_bridge/mujoco_to_real.py (f7f064e), --remote mode only:
 arms only (no legs, no foot roll), no MuJoCo (limits and names from robonex-sdk-python), teleop speed, and a
-stop request returns the arms to zero before the motors are stopped.
+stop request lowers the arms (zero, then hanging straight down) before the motors are stopped.
 
   python arm_bridge.py --remote <laptop IP>             # laptop runs real/quest_to_real.py
   python arm_bridge.py --remote <laptop IP> --dry-run   # print the plan, open no CAN bus
 
-Stop: Ctrl-C (or the SSH session closing) moves the arms to zero, then brakes and stops the motors.
-Ctrl-C again during that move stops at once. A safety stop never moves the arms first.
+Stop: Ctrl-C (or the SSH session closing) moves the arms to zero, then hanging down, then brakes and stops.
+Ctrl-C again during that move stops at once. Overspeed or tracking-error safety stops first brake and hold the
+arms where they are, then lower them the same way; every other safety stop stops at once.
 """
 from __future__ import annotations
 
 import argparse
 import math
+import re
 import sys
 import time
 
@@ -70,6 +72,23 @@ MAX_ERROR_DEG = 12.0  # limited command - measured position -> safety stop
 # Automatic moves to zero (start and stop) go slower: nobody is steering them.
 ZERO_SPEED = 0.5      # rad/s
 ZERO_ACCEL = 2.0      # rad/s^2
+
+# Stop pose: arms hanging straight down (elbow -+90 deg = forearm vertical in the description model), shoulder
+# roll 10 deg outward. With roll 0 the model's wrist overlaps the hip pitch link by 0.9 cm; at 10 deg the closest
+# arm-body gap is 4.9 cm. Same roll as rl_lab Ver3-Locomotion-v3's hanging arm pose. Reached via zero.
+REST_POSE_DEG = {
+    "left_shoulder_roll": -10.0, "left_elbow": -90.0,
+    "right_shoulder_roll": 10.0, "right_elbow": 90.0,
+}
+REST_POSE = {mid: math.radians(REST_POSE_DEG.get(JOINT_MAP[mid], 0.0)) for ids in ARM_IDS.values() for mid in ids}
+
+# Safety stops that leave the motors healthy (an arm snagged and sprang, or fell behind): brake to a hold where it
+# is, then lower the arms like a stop request. Every other stop (feedback lost, run mode, NaN, temperature,
+# joint range, foreign controller, or any fault during the lowering) stops at once.
+SOFT_FAULTS = ("overspeed", "tracking error is too large")
+FAULT_SETTLE_SPEED = 0.5   # rad/s: every motor below this counts as held still
+FAULT_SETTLE_TIMEOUT = 1.5
+FAULT_HOLD_TIME = 0.5      # s held still before lowering
 
 ZERO_SETTLE_TIMEOUT = 5.0
 STATUS_PERIOD = 0.1
@@ -134,7 +153,8 @@ def print_plan(args, motor_ids, hard_limits):
           f"tracking-error stop {args.max_error_deg:g} deg")
     print(f"zero moves  : {ZERO_SPEED:.3f} rad/s, accel {ZERO_ACCEL:.3f} rad/s^2")
     print(f"link loss   : hold after {TARGET_HOLD_AFTER:g} s without new targets, resume after the laptop syncs")
-    print("stop        : Ctrl-C moves the arms to zero, then stops; Ctrl-C again stops at once")
+    print("stop        : Ctrl-C moves the arms to zero, then hanging down, then stops; Ctrl-C again stops at once")
+    print("safety stop : overspeed / tracking error -> hold, then lower the arms; any other fault -> stop at once")
     print_motor_table(args, motor_ids, hard_limits)
 
 
@@ -158,12 +178,13 @@ def dry_run_report(args, motor_ids, hard_limits):
     print(f"Would enable ID {format_ids(motor_ids)} after the preflight check and the Enter confirmation.")
 
 
-def move_to_zero(motors, hubs, starts, limits, args, label="Moving to zero"):
-    """Speed-limited move of every motor to 0 rad (unchanged from mujoco_to_real.py apart from roll pairs)."""
+def move_to_zero(motors, hubs, starts, limits, args, label="Moving to zero", goal=None):
+    """Speed-limited move of every motor to 0 rad, or to goal[mid] (mujoco_to_real.py's move without roll pairs)."""
+    goal = goal or {}
     tolerance_rad = math.radians(args.zero_tolerance_deg)
     period = 1.0 / args.rate
     commands = dict(starts)
-    zero_targets = {mid: align_angle(starts[mid], 0.0) for mid in starts}
+    zero_targets = {mid: align_angle(starts[mid], goal.get(mid, 0.0)) for mid in starts}
     limiters = {mid: AxisLimiter(starts[mid]) for mid in starts}
     next_tick = time.monotonic()
     last_tick = next_tick
@@ -199,11 +220,13 @@ def move_to_zero(motors, hubs, starts, limits, args, label="Moving to zero"):
             abs(commands[mid] - zero_targets[mid]) <= 1e-12 and abs(velocities[mid]) <= 1e-12 for mid in motors
         )
         actual_done = all(
-            motors[mid].last_position is not None and abs(wrap_to_pi(motors[mid].last_position)) <= tolerance_rad
+            motors[mid].last_position is not None
+            and abs(wrap_to_pi(motors[mid].last_position - goal.get(mid, 0.0))) <= tolerance_rad
             for mid in motors
         )
         if command_done and actual_done:
-            print(f"Zero position reached (measured position within ±{args.zero_tolerance_deg:g} deg).")
+            print(f"{'Stop pose' if goal else 'Zero position'} reached "
+                  f"(measured position within ±{args.zero_tolerance_deg:g} deg).")
             return dict(commands)
         if command_done:
             if commanded_zero_at is None:
@@ -213,9 +236,9 @@ def move_to_zero(motors, hubs, starts, limits, args, label="Moving to zero"):
                     f"ID {mid} {math.degrees(wrap_to_pi(motors[mid].last_position)):+.2f}deg"
                     for mid in sorted(motors)
                     if motors[mid].last_position is not None
-                    and abs(wrap_to_pi(motors[mid].last_position)) > tolerance_rad
+                    and abs(wrap_to_pi(motors[mid].last_position - goal.get(mid, 0.0))) > tolerance_rad
                 ]
-                raise RuntimeError(f"Failed to reach zero within {ZERO_SETTLE_TIMEOUT:.1f} s: " + ", ".join(outside))
+                raise RuntimeError(f"Failed to reach {label.lower()} within {ZERO_SETTLE_TIMEOUT:.1f} s: " + ", ".join(outside))
         else:
             commanded_zero_at = None
 
@@ -328,16 +351,56 @@ def track(motors, hubs, motor_ids, commands, limiters, hard_limits, command_limi
             next_tick = time.monotonic()
 
 
-def return_to_zero(motors, hubs, commands, hard_limits, args, receiver):
-    """Stop request while enabled: move to zero first. A second Ctrl-C or a safety stop ends it at once."""
-    receiver.set_idle("stopping", "returning the arms to zero, then stopping the motors")
-    print("\nStop requested: returning the arms to zero first (Ctrl-C again stops right here).")
+def settle_after_fault(motors, hubs, hard_limits, args, fault_id):
+    """Brake every motor to a hold at its measured position: the hold point follows a motor while it is still
+    moving (damping only), then stays. All runtime checks stay on; only the motor that tripped the overspeed
+    stop (fault_id) is let past the overspeed limit, and only until its first reading back under that limit."""
+    period = 1.0 / args.rate
+    slowing = argparse.Namespace(**{**vars(args), "overspeed": math.inf})
+    hold = {mid: motor.last_position for mid, motor in motors.items()}
+    others = {mid: motor for mid, motor in motors.items() if mid != fault_id}
+    tripped = {mid: motor for mid, motor in motors.items() if mid == fault_id}
+    start = time.monotonic()
+    still_since = None
+    while True:
+        now = time.monotonic()
+        for hub in hubs.values():
+            hub.pump()
+        if tripped and all(abs(motor.last_velocity) <= args.overspeed for motor in tripped.values()):
+            others, tripped = motors, {}   # slowed down: the normal overspeed limit applies again
+        reason = (runtime_safety_reason(others, hold, hard_limits, now, args)
+                  or runtime_safety_reason(tripped, hold, hard_limits, now, slowing))
+        if reason:
+            raise RuntimeError("Hold after the safety stop failed: " + reason)
+        moving = [mid for mid, motor in motors.items() if abs(motor.last_velocity) > FAULT_SETTLE_SPEED]
+        for mid in moving:
+            hold[mid] = motors[mid].last_position
+        for mid, motor in motors.items():
+            motor.control(pos=hold[mid], vel=0.0, kp=args.kp[mid], kd=args.kd[mid], torque=0.0)
+        if moving:
+            still_since = None
+        elif still_since is None:
+            still_since = now
+        elif now - still_since >= FAULT_HOLD_TIME:
+            return hold
+        if now - start > FAULT_SETTLE_TIMEOUT:
+            raise RuntimeError(f"ID {format_ids(moving)} still moving {FAULT_SETTLE_TIMEOUT:g} s after the safety stop")
+        time.sleep(period)
+
+
+def return_to_rest(motors, hubs, commands, hard_limits, args, receiver, why="Stop requested"):
+    """Stop request while enabled: zero, then arms hanging down, so they do not drop when the motors stop.
+    A second Ctrl-C or a safety stop ends it at once."""
+    receiver.set_idle("stopping", "lowering the arms (zero, then hanging down), then stopping the motors")
+    print(f"\n{why}: lowering the arms first (Ctrl-C again stops right here).")
     try:
-        move_to_zero(motors, hubs, dict(commands), hard_limits, args, "Returning to zero before stop")
+        at_zero = move_to_zero(motors, hubs, dict(commands), hard_limits, args, "Returning to zero before stop")
+        move_to_zero(motors, hubs, at_zero, hard_limits, args, "Lowering the arms",
+                     goal={mid: REST_POSE[mid] for mid in motors})
     except KeyboardInterrupt:
-        print("Second stop request: stopping without finishing the return.")
+        print("Second stop request: stopping without finishing the move.")
     except RuntimeError as error:
-        print(f"Return to zero ended: {error}")
+        print(f"Lowering the arms ended: {error}")
 
 
 def run_session(args, motor_ids, hard_limits, command_limits, box, receiver):
@@ -382,11 +445,28 @@ def run_session(args, motor_ids, hard_limits, command_limits, box, receiver):
         except KeyboardInterrupt:
             if tracking:
                 box.set_sync(None)
-                return_to_zero(motors, hubs, commands, hard_limits, args, receiver)
+                return_to_rest(motors, hubs, commands, hard_limits, args, receiver)
             return None
+        except RuntimeError as error:
+            if tracking and any(word in str(error) for word in SOFT_FAULTS):
+                box.set_sync(None)
+                print(f"\n{error}\nHolding the arms where they are.")
+                receiver.set_idle("stopping", f"{error} | holding, then lowering the arms")
+                found = re.search(r"ID (\d+) overspeed", str(error))   # tracking-error stops get no exemption
+                try:
+                    held = settle_after_fault(motors, hubs, hard_limits, args, int(found.group(1)) if found else None)
+                except KeyboardInterrupt:
+                    print("Second stop request: stopping at once.")
+                    raise error from None
+                except RuntimeError as hold_error:
+                    print(hold_error)
+                    raise error from None
+                return_to_rest(motors, hubs, held, hard_limits, args, receiver, why="After the safety stop")
+            raise
         finally:
-            box.set_sync(None)
+            # brake_and_stop first: it masks Ctrl-C / SIGTERM / SIGHUP itself, so nothing may run before it
             report_ = brake_and_stop(motors, buses, enabled_ids, stop_ids, args.brake_time, args.kd)
+            box.set_sync(None)
             if stop_ids:
                 for line in shutdown_report_lines(report_):
                     print(line)
