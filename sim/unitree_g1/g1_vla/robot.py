@@ -32,21 +32,26 @@ ARM_COLLISION_BODIES = {s: [f"{s}_{n}" for n in (
     "shoulder_yaw_link", "elbow_link", "wrist_roll_link", "wrist_pitch_link", "wrist_yaw_link",
     "dex1_base_link", "dex1_finger_link_1", "dex1_finger_link_2")] for s in SIDES}
 # Position servo stiffness (Nm/rad, N/m for fingers), critically damped. Force limits stay the MJCF
-# motor limits: 25 Nm arm, 5 Nm wrist pitch/yaw, 20 N fingers. Tuned with ik_demo.py --headless.
+# motor limits: 25 Nm arm, 5 Nm wrist pitch/yaw, 20 N fingers. Arm tuned with ik_demo.py --headless.
+# Fingers 700: a 5 cm cube is squeezed at ~17 N, under the 20 N limit. At 1000 both fingers sat at the
+# limit, nothing centred the cube between them, and it drifted 0.75 cm sideways when shaken (grasp_test).
 KP = {**{j: 150.0 for s in ACTIVE_SIDES for j in ARM_JOINTS[s][:5]},
       **{j: 30.0 for s in ACTIVE_SIDES for j in ARM_JOINTS[s][5:]},
-      **{j: 1000.0 for s in ACTIVE_SIDES for j in GRIPPER_JOINTS[s]}}
+      **{j: 700.0 for s in ACTIVE_SIDES for j in GRIPPER_JOINTS[s]}}
 # Behind the robot, looking down. The MJCF pelvis sits at 0.793 m.
 HEADSET_CAMERA = {"lookat": [0.25, 0, 0.943], "distance": 1.4, "elevation": -45}
 
 
-def load_model():
+def load_spec():
     """G1 MJCF with only the active arm and gripper joints left; their torque motors become position servos.
 
     Deleting a joint welds its body to the parent, so the pelvis (free joint gone) hangs fixed at
     0.793 m and the legs, waist and other arm stay at their zero pose.
     """
     spec = mujoco.MjSpec.from_file(MJCF)
+    # Default pyramidal cone, impratio 1: a held cube crept 2.1 cm down the fingers in 10 s. Elliptic +
+    # impratio 10: 0.11 cm (grasp_test, 2026-12-19). noslip_iterations 10 would remove the rest.
+    spec.option.cone, spec.option.impratio = mujoco.mjtCone.mjCONE_ELLIPTIC, 10.0
     for sensor in list(spec.sensors):
         spec.delete(sensor)
     for a in list(spec.actuators):
@@ -68,7 +73,11 @@ def load_model():
         arm = spec.body(f"{s}_{ARM_ROOT}")
         for body in [arm, *arm.find_all(mujoco.mjtObj.mjOBJ_BODY)]:
             body.gravcomp = 1.0
-    return spec.compile()
+    return spec
+
+
+def load_model():
+    return load_spec().compile()
 
 
 if __name__ == "__main__":

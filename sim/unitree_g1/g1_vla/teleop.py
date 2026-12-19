@@ -23,7 +23,8 @@ from PIL import Image
 import server
 from ik import ArmIK
 from robot import (HEADSET_CAMERA, ELBOW_BODY, GRIPPER_CLOSED, GRIPPER_JOINTS, GRIPPER_OPEN, HAND_BODY,
-                   SHOULDER_BODY, load_model)
+                   SHOULDER_BODY)
+from scene import load_model
 
 RATE = 50             # Hz control loop
 SCALE = 0.7           # robot hand motion per controller motion; tune by feel

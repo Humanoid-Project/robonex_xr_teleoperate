@@ -55,6 +55,7 @@ cd sim/unitree_g1/g1_vla       # needs its own certs/ (copy ../certs)
 export G1_MJCF=/path/to/unitree-g1-mujoco/assets/scene_33dof.xml
 python teleop.py               # right grip: arm follows, right trigger: gripper closes
 python ik_demo.py --headless   # IK + servo tracking check, no Quest
+python grasp_test.py           # scripted pick of the cube, slip check (--show to watch)
 ```
 The model is `assets/scene_33dof.xml` from the Hugging Face repo
 [lerobot/unitree-g1-mujoco](https://huggingface.co/lerobot/unitree-g1-mujoco) (G1 + Dex1-1, checked at
@@ -64,6 +65,11 @@ and left arm are fixed. The torque motors become position servos (kp 150 arm, 30
 1000 fingers, critically damped, MJCF force limits kept) with gravity feed-forward; each 20 ms tick steps
 the physics 5 times. `ik_demo.py --headless` (2026-12-19): hand holds within 0.00 cm, follows a 10 cm
 circle within 0.27 cm of the IK pose, 20 ms behind.
+`scene.py` adds a table (top 0.80 m) and a 5 cm, 100 g cube in front of the right hand. Contacts use an
+elliptic friction cone with impratio 10 (the default let a held cube creep 2.1 cm in 10 s; now 0.11 cm),
+and the fingers use kp 700 so a 5 cm cube is squeezed at ~17 N, below the 20 N limit, which keeps it
+centred. `grasp_test.py` (2026-12-19): the approach moves the cube 0.03 cm, the cube rises 14.0 cm with
+the hand, and slips at most 0.72 cm in the hand while lifted, held, shaken (+-5 cm at 1 Hz) and carried.
 
 ### Real robot (`real/`)
 The laptop runs `real/quest_to_real.py` (the `sim/robonex_ver3` teleop) and sends the 10 arm joint angles over UDP
@@ -121,8 +127,8 @@ robonex_xr_teleoperate/
         ├── replay_elbow.py     # replay an elbow log through the teleop
         ├── analyze_log.py      # receive gaps and jitter from a server log
         ├── latency_report.py   # pose -> headset view latency per stage
-        ├── g1_vla/             # G1 right arm + Dex1-1 with physics, for VLA data (robot.py, ik.py,
-        │                       #   teleop.py, ik_demo.py, server.py, index.html)
+        ├── g1_vla/             # G1 right arm + Dex1-1 with physics, for VLA data (robot.py, scene.py,
+        │                       #   ik.py, teleop.py, ik_demo.py, grasp_test.py, server.py, index.html)
         ├── certs/              # self-signed certificate, not in git
         └── logs/               # run logs, not in git
 ```

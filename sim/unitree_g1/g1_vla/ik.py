@@ -1,5 +1,6 @@
 """Hand-pose IK for the driven arm joints (mink).  Every other DOF is frozen exactly."""
 import mink
+import mujoco
 import numpy as np
 
 from robot import ACTIVE_SIDES, ARM_COLLISION_BODIES, ARM_JOINTS, ARM_ROOT, ELBOW_BODY, HAND_BODY, ORIENTATION_COST
@@ -28,7 +29,10 @@ def collision_pairs(model, sides):
     arm = {s: collision_geoms(model, ARM_COLLISION_BODIES[s]) for s in sides}
     arm_ids = {model.body(f"{s}_{ARM_ROOT}").id for s in sides}   # an arm not driven counts as body
     in_arm = lambda b: b in arm_ids or (b and in_arm(model.body_parentid[b]))
-    body = collision_geoms(model, [model.body(b).name for b in range(model.nbody) if not in_arm(b)])
+    # Loose objects (free joint) are there to be grasped, not avoided.
+    loose = lambda b: any(model.jnt_type[j] == mujoco.mjtJoint.mjJNT_FREE
+                          for j in range(model.body_jntadr[b], model.body_jntadr[b] + model.body_jntnum[b]))
+    body = collision_geoms(model, [model.body(b).name for b in range(model.nbody) if not in_arm(b) and not loose(b)])
     pairs = [(arm[s], body) for s in sides]
     if len(sides) == 2:
         pairs.append((arm["left"], arm["right"]))
