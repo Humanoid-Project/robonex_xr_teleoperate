@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quest Teleop</title>
+<style>
+  body { font: 18px sans-serif; background: #111; color: #eee; margin: 2em; }
+  button { font-size: 1.4em; padding: .6em 1.2em; margin-right: .5em; }
+  #log { white-space: pre; margin-top: 1em; color: #9c9; }
+</style>
+</head>
+<body>
+<h1>Quest Teleop</h1>
+<button id="ar">시작 (패스스루)</button>
+<button id="vr">시작 (VR)</button>
+<div id="log">WebSocket 연결 중...</div>
+<script>
+const log = (s) => document.getElementById('log').textContent = s;
+const ws = new WebSocket(`wss://${location.host}/ws`);
+ws.onopen = () => log('WebSocket 연결됨. 시작 버튼을 누르세요.');
+ws.onclose = () => log('WebSocket 끊김. 페이지를 새로고침하세요.');
+let frame = null;      // newest MuJoCo view (ImageBitmap) from the laptop
+let frameMeta = null;  // {frame, pose_seq} of that view, for latency measurement
+let nextMeta = null;   // meta text that arrives just before each JPEG
+ws.onmessage = async (e) => {
+  if (typeof e.data === 'string') {
+    const m = JSON.parse(e.data);
+    if (m.ping !== undefined) ws.send(JSON.stringify({ pong: m.ping }));  // answer at once: RTT
+    else if (m.frame !== undefined) nextMeta = m;
+    return;
+  }
+  const meta = nextMeta;
+  const img = await createImageBitmap(e.data);
+  frame = img; frameMeta = meta;
+};
+
+let seq = 0;
+
+// A textured quad that shows the MuJoCo view, floating in front of the user.
+const PANEL_W = 0.8, PANEL_H = 0.6, PANEL_DIST = 0.9;
+function makePanel(gl) {
+  const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, sh(gl.VERTEX_SHADER, `
+    attribute vec2 a; uniform mat4 P, V, M; varying vec2 uv;
+    void main() { uv = vec2(a.x * .5 + .5, .5 - a.y * .5); gl_Position = P * V * M * vec4(a, 0., 1.); }`));
+  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, `
+    precision mediump float; varying vec2 uv; uniform sampler2D tex;
+    void main() { gl_FragColor = texture2D(tex, uv); }`));
+  gl.linkProgram(prog);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
+                        [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]])
+    gl.texParameteri(gl.TEXTURE_2D, k, v);
+  let shown = null, M = null, hasImage = false;
+  return (views, layer, head, time) => {
+    if (!M && head) {  // place once, in front of where the head was at the first frame
+      const h = head.transform.position;
+      M = new Float32Array([PANEL_W / 2, 0, 0, 0, 0, PANEL_H / 2, 0, 0, 0, 0, 1, 0,
+                            h.x, h.y - 0.15, h.z - PANEL_DIST, 1]);
+    }
+    if (frame && frame !== shown) {
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, frame);
+      shown = frame; hasImage = true;
+      // Report when this view reached the screen, on the same clock as the pose timestamps.
+      if (frameMeta && ws.readyState === 1)
+        ws.send(JSON.stringify({ shown: frameMeta.frame, t: performance.timeOrigin + time }));
+    }
+    if (!M || !hasImage) return;
+    gl.useProgram(prog);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    const loc = gl.getAttribLocation(prog, 'a');
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'M'), false, M);
+    for (const view of views) {
+      const vp = layer.getViewport(view);
+      gl.viewport(vp.x, vp.y, vp.width, vp.height);
+      gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'P'), false, view.projectionMatrix);
+      gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'V'), false, view.transform.inverse.matrix);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+  };
+}
+
+async function start(mode) {
+  if (!navigator.xr || !(await navigator.xr.isSessionSupported(mode))) {
+    log(`${mode} 지원 안 됨`); return;
+  }
+  const session = await navigator.xr.requestSession(mode, { optionalFeatures: ['local-floor', 'body-tracking'] });
+  // A base layer is needed or the browser does not deliver XR frames.
+  const gl = document.createElement('canvas').getContext('webgl', { xrCompatible: true });
+  session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
+  const ref = await session.requestReferenceSpace('local-floor').catch(() => session.requestReferenceSpace('local'));
+  session.addEventListener('end', () => log('세션 종료'));
+  const drawPanel = makePanel(gl);
+
+  const onFrame = (time, frame) => {
+    session.requestAnimationFrame(onFrame);
+    const layer = session.renderState.baseLayer;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+    gl.clearColor(0, 0, 0, 0);  // transparent: passthrough stays visible in AR
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    const head = frame.getViewerPose(ref);
+    if (head) drawPanel(head.views, layer, head, time);
+
+    const msg = { seq: seq++, t: performance.timeOrigin + time };
+    for (const src of session.inputSources) {
+      if (!src.gripSpace || !src.gamepad) continue;  // controllers only, no hand tracking
+      const pose = frame.getPose(src.gripSpace, ref);
+      if (!pose) continue;
+      const p = pose.transform.position, q = pose.transform.orientation;
+      const b = src.gamepad.buttons;  // xr-standard: 0 trigger, 1 squeeze, 4 A/X, 5 B/Y
+      msg[src.handedness] = {
+        pos: [p.x, p.y, p.z], quat: [q.x, q.y, q.z, q.w],
+        trigger: b[0]?.value ?? 0, grip: b[1]?.value ?? 0,
+        a: b[4]?.pressed ?? false, b: b[5]?.pressed ?? false,
+        tracked: !pose.emulatedPosition,
+      };
+    }
+    // Body tracking (WebXR body-tracking module): shoulder, upper arm (shoulder joint),
+    // lower arm (elbow), wrist positions. frame.body is null when not granted.
+    if (frame.body) {
+      msg.body = {};
+      for (const side of ['left', 'right']) {
+        const out = {};
+        for (const j of ['shoulder', 'arm-upper', 'arm-lower', 'hand-wrist']) {
+          const space = frame.body.get(`${side}-${j}`);
+          const p = space && frame.getPose(space, ref);
+          out[j] = p ? [p.transform.position.x, p.transform.position.y, p.transform.position.z] : null;
+        }
+        msg.body[side] = out;
+      }
+    }
+    // Skip a frame rather than queue stale poses when Wi-Fi stalls.
+    if (ws.readyState === 1 && ws.bufferedAmount < 4096) ws.send(JSON.stringify(msg));
+  };
+  session.requestAnimationFrame(onFrame);
+}
+document.getElementById('ar').onclick = () => start('immersive-ar');
+document.getElementById('vr').onclick = () => start('immersive-vr');
+</script>
+</body>
+</html>

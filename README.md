@@ -48,6 +48,23 @@ ROBOT=ver3 python teleop.py    # Ver.3 arms on the G1 code (first test, kept as 
 | `ROBONEX_DESCRIPTION_ROOT` | sibling `robonex_description` | robonex_description checkout (Ver.3) |
 | `G1_URDF` | none | G1 URDF, needed for `ROBOT=g1` |
 
+### G1 VLA data collection (`sim/unitree_g1/g1_vla`)
+Same Quest teleop on the G1 right arm with physics, for recording VLA demonstrations (pick and place).
+```bash
+cd sim/unitree_g1/g1_vla       # needs its own certs/ (copy ../certs)
+export G1_MJCF=/path/to/unitree-g1-mujoco/assets/scene_33dof.xml
+python teleop.py               # right grip: arm follows, right trigger: gripper closes
+python ik_demo.py --headless   # IK + servo tracking check, no Quest
+```
+The model is `assets/scene_33dof.xml` from the Hugging Face repo
+[lerobot/unitree-g1-mujoco](https://huggingface.co/lerobot/unitree-g1-mujoco) (G1 + Dex1-1, checked at
+`b00f8b1`; not vendored, the repo states no overall license); download its `assets/` folder.
+`robot.py` keeps the right arm (7 joints, wrist unlocked) and its two gripper fingers; the base, legs, waist
+and left arm are fixed. The torque motors become position servos (kp 150 arm, 30 wrist pitch/yaw,
+1000 fingers, critically damped, MJCF force limits kept) with gravity feed-forward; each 20 ms tick steps
+the physics 5 times. `ik_demo.py --headless` (2026-12-19): hand holds within 0.00 cm, follows a 10 cm
+circle within 0.27 cm of the IK pose, 20 ms behind.
+
 ### Real robot (`real/`)
 The laptop runs `real/quest_to_real.py` (the `sim/robonex_ver3` teleop) and sends the 10 arm joint angles over UDP
 (port 47021) to `real/arm_bridge.py` on the robot computer, which owns CAN and every motor safety step: preflight,
@@ -104,6 +121,8 @@ robonex_xr_teleoperate/
         ├── replay_elbow.py     # replay an elbow log through the teleop
         ├── analyze_log.py      # receive gaps and jitter from a server log
         ├── latency_report.py   # pose -> headset view latency per stage
+        ├── g1_vla/             # G1 right arm + Dex1-1 with physics, for VLA data (robot.py, ik.py,
+        │                       #   teleop.py, ik_demo.py, server.py, index.html)
         ├── certs/              # self-signed certificate, not in git
         └── logs/               # run logs, not in git
 ```
