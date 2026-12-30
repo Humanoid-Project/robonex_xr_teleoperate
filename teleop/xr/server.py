@@ -1,7 +1,7 @@
 """Step 1: receive Quest 3 controller poses over WSS and print them.
 
 Serves index.html and the WebSocket on the same port, so the Quest only has to
-accept the self-signed certificate once.  Run:  python server.py
+accept the self-signed certificate once.  Run:  python xr/server.py
 """
 import asyncio
 import csv

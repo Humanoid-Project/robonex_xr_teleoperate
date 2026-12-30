@@ -1,32 +1,36 @@
-"""Step 3: IK alone, no Quest.  The right hand follows a 10 cm circle, then an unreachable point.
+"""IK alone, no Quest.  The right hand follows a 5 cm circle, then an unreachable point.
 
-  python ik_demo.py              # viewer
+  python ik_demo.py              # viewer (--arm g1 for the G1)
   python ik_demo.py --headless   # numbers only
 """
+import argparse
 import sys
 import time
+from pathlib import Path
 
 import mujoco
 import mujoco.viewer
 import numpy as np
 
-from ik import ArmIK, pose
-from robot import load_model
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from robot_control import ROBOTS, load_robot
+from robot_control.robot_arm_ik import ArmIK, collision_pairs, pose
 
 RATE = 50           # Hz, same loop rate the teleop will use
-RADIUS = 0.05       # m (ver3 reach: 29 cm arm, elbow only +-35 deg)
+RADIUS = 0.05       # m (10 cm: max error 2.65 cm with the 4b36c18 limits, 2026-12-03)
 PERIOD = 4.0        # s per circle
 CIRCLE_S = 8.0      # two circles
 FAR_S = 3.0         # then reach for a point 1 m ahead
 
 
-def run(show=False):
-    model = load_model()
+def run(robot, show=False):
+    model = robot.load_model()
     data = mujoco.MjData(model)
     viewer = None
     if show:
         viewer = mujoco.viewer.launch_passive(model, data)
-    ik = ArmIK(model, sides=("right",))
+    ik = ArmIK(model, robot, sides=("right",))
     home = ik.hand_pose("right")
     center, wxyz = home.translation(), home.rotation().wxyz
     frozen_q0 = ik.config.q.copy()
@@ -37,8 +41,7 @@ def run(show=False):
         t = k / RATE
         if t < CIRCLE_S:  # circle in the y-z plane, starting at the home position
             a = 2 * np.pi * t / PERIOD
-            # Swings outward (-y for the right arm): ver3 shoulder yaw stops 29 deg inward (CAD limit).
-            goal = center + RADIUS * np.array([0, np.cos(a) - 1, np.sin(a)])
+            goal = center + RADIUS * np.array([0, np.cos(a) - 1, np.sin(a)])   # outward from home
         else:
             goal = center + np.array([1.0, 0, 0])
         q = ik.step({"right": pose(goal, wxyz)}, 1 / RATE)
@@ -68,14 +71,13 @@ def run(show=False):
     return circle, far, names
 
 
-def body_clearance():
+def body_clearance(robot):
     """Drive the right hand into the left chest; the arm must stop outside the body."""
-    from ik import collision_pairs
-    model = load_model()
+    model = robot.load_model()
     data = mujoco.MjData(model)
-    ik = ArmIK(model)
+    ik = ArmIK(model, robot)
     wxyz = ik.hand_pose("right").rotation().wxyz
-    arm, body = collision_pairs(model, ik.sides)[0]
+    arm, body = collision_pairs(model, robot, ik.sides)[0]
     worst, ft = 1.0, np.zeros(6)
     for _ in range(150):
         data.qpos[:] = ik.step({"right": pose([0.05, 0.10, 0.20], wxyz)}, 1 / RATE)
@@ -87,13 +89,17 @@ def body_clearance():
 
 
 if __name__ == "__main__":
-    if "--headless" in sys.argv:
-        assert body_clearance() > 0, "arm must not enter the body"
-        circle, far, names = run()
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--arm", choices=ROBOTS, default="ver3")
+    parser.add_argument("--headless", action="store_true", help="numbers only")
+    args = parser.parse_args()
+    robot = load_robot(args.arm)
+    if args.headless:
+        assert body_clearance(robot) > 0, "arm must not enter the body"
+        circle, far, names = run(robot)
         assert circle.max() < 0.02, "hand should stay within 2 cm on the circle"
         assert np.ptp(far) < 0.005, "hand should settle, not jitter, at an unreachable target"
-        assert all(n.startswith("right_") and "wrist_pitch" not in n and "wrist_yaw" not in n
-                   for n in names), "only the 5 driven right-arm joints may move"
+        assert set(names) <= set(robot.ARM_JOINTS["right"]), "only the 5 driven right-arm joints may move"
         print("OK")
     else:
-        run(show=True)
+        run(robot, show=True)

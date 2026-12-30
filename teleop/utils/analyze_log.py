@@ -3,10 +3,12 @@
 Quest and laptop clocks differ, so delay is shown relative to the fastest message.
 """
 import csv
-import glob
 import sys
+from pathlib import Path
 
 import numpy as np
+
+LOGS = Path(__file__).resolve().parents[1] / "xr" / "logs"
 
 
 def load(path):
@@ -43,7 +45,7 @@ if __name__ == "__main__":
     s = summary(r, np.arange(900), q * 1000 / 1000)
     assert s["lost"] == 0 and s["recv_gap_max"] > 190 and s["delay_p99"] > 100
 
-    path = sys.argv[1] if len(sys.argv) > 1 else sorted(glob.glob("logs/recv_*.csv"))[-1]
+    path = sys.argv[1] if len(sys.argv) > 1 else sorted(LOGS.glob("recv_*.csv"))[-1]
     s = summary(*load(path))
     print(path)
     print(f"  {s['msgs']} msgs over {s['seconds']:.1f} s, lost {s['lost']}")

@@ -24,6 +24,8 @@ HAND_BODY = {s: f"{s}_wrist_roll_link" for s in SIDES}     # last arm link, orig
 # The shoulder roll and yaw axes cross 4 cm behind the roll link origin; load_model() puts an
 # empty body there so the posture copy pivots about the real shoulder centre.
 SHOULDER_BODY = {s: f"{s}_shoulder_center" for s in SIDES}
+GRIPPER_JOINTS = {s: [] for s in SIDES}                    # no hand yet
+GRIPPER_OPEN = GRIPPER_CLOSED = 0.0
 ARM_ROOT = "shoulder_pitch_link"   # this link and everything below it belongs to the arm
 ARM_COLLISION_BODIES = {s: [f"{s}_{n}" for n in ("shoulder_yaw_link", "elbow_link", "wrist_roll_link")]
                         for s in SIDES}

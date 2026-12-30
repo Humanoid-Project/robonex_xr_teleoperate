@@ -47,7 +47,7 @@ from safety import (
     shutdown_report_lines,
     wrap_to_pi,
 )
-from slider_link import ARM_TOLERANCE_RAD, TARGET_HOLD_AFTER, TargetBox, TargetReceiver
+from udp_link import ARM_TOLERANCE_RAD, TARGET_HOLD_AFTER, TargetBox, TargetReceiver
 
 VARIANT = "ver3"
 ARM_IDS = {"left": tuple(range(16, 21)), "right": tuple(range(21, 26))}
@@ -65,7 +65,7 @@ ARM_GAINS = {
 # accel 15, overspeed kept, tracking-error stop 25 -> 12 deg (normal runs: p95 ~3, max 6.6 deg at 2.0 rad/s).
 # Overspeed stays far below the MIT velocity encoding range (RS10P +-13, others +-33..50 rad/s).
 # mujoco_to_real.py uses 0.10 / 0.25, overspeed 2.0, max error 25.
-MAX_SPEED = 3.0       # rad/s (sim/robonex_ver3/ik.py MAX_JOINT_SPEED)
+MAX_SPEED = 3.0       # rad/s (robot_control/robot_arm_ik.py MAX_JOINT_SPEED)
 MAX_ACCEL = 15.0      # rad/s^2
 OVERSPEED = 5.0       # rad/s measured -> safety stop
 MAX_ERROR_DEG = 12.0  # limited command - measured position -> safety stop

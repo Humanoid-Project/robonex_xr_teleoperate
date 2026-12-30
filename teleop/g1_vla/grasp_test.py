@@ -15,7 +15,7 @@ import numpy as np
 from ik import ArmIK
 from robot import GRIPPER_CLOSED, GRIPPER_JOINTS, GRIPPER_OPEN, HAND_BODY
 from scene import load_model
-from teleop import RATE, apply
+from teleop_g1_vla import RATE, apply
 
 PINCH = np.array([0.155, 0.0, 0.0])   # hand frame, between the finger pads (collision meshes, 2026-12-19)
 APPROACH = 0.08                       # m, start this far behind the grasp pose

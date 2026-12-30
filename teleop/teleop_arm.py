@@ -1,8 +1,9 @@
-"""Quest controllers drive the G1 right arm and Dex1-1 gripper in MuJoCo (fixed base, physics).
-The IK pose is the position servo target (see robot.py).
+"""Quest controllers drive the robot arms in MuJoCo (fixed base, kinematic).
+Robot: --arm ver3 (RoboNex Ver.3, default) or --arm g1 (Unitree G1), see robot_control/robot_<arm>.py.
 
-Hold grip to move that arm; release to freeze it.  Run:  python teleop.py
+Hold grip to move that arm; release to freeze it.  Run:  python teleop_arm.py
 """
+import argparse
 import asyncio
 import io
 import os
@@ -20,11 +21,9 @@ import mujoco.viewer
 import numpy as np
 from PIL import Image
 
-import server
-from ik import ArmIK
-from robot import (HEADSET_CAMERA, ELBOW_BODY, GRIPPER_CLOSED, GRIPPER_JOINTS, GRIPPER_OPEN, HAND_BODY,
-                   SHOULDER_BODY)
-from scene import load_model
+from robot_control import ROBOTS, load_robot
+from robot_control.robot_arm_ik import ArmIK
+from xr import server
 
 RATE = 50             # Hz control loop
 SCALE = 0.7           # robot hand motion per controller motion; tune by feel
@@ -35,12 +34,13 @@ HEADSET_EVERY = 3     # send a view to the headset every N ticks (50/3 = ~17 fps
 GLITCH_M = 0.15       # body-tracked wrist this far from the controller -> controller glitched
 
 
-def headset_view(model):
-    """Camera behind G1 (it faces +x), so the user's right is the robot's right on screen."""
+def headset_view(model, camera):
+    """Camera behind the robot (it faces +x), so the user's right is the robot's right on screen."""
     renderer = mujoco.Renderer(model, 480, 640)
     cam = mujoco.MjvCamera()
-    cam.lookat[:] = HEADSET_CAMERA["lookat"]
-    cam.distance, cam.azimuth, cam.elevation = HEADSET_CAMERA["distance"], 0, HEADSET_CAMERA["elevation"]
+    cam.lookat[:] = camera["lookat"]
+    cam.distance, cam.elevation = camera["distance"], camera["elevation"]
+    cam.azimuth = camera.get("azimuth", 0)
 
     def render(data):
         renderer.update_scene(data, cam)
@@ -50,7 +50,7 @@ def headset_view(model):
     return render
 
 
-# WebXR (x right, y up, -z forward)  ->  MuJoCo / G1 (x forward, y left, z up)
+# WebXR (x right, y up, -z forward)  ->  MuJoCo / robot (x forward, y left, z up)
 XR_TO_MJ = np.array([[0, 0, -1],
                      [-1, 0, 0],
                      [0, 1, 0]], float)
@@ -165,8 +165,9 @@ class Teleop:
     relative: the older clutch mode, hand follows controller motion since grip-press.
     """
 
-    def __init__(self, model, use_elbow=True, mode="absolute"):
-        self.ik = ArmIK(model)
+    def __init__(self, model, robot, use_elbow=True, mode="absolute"):
+        self.robot = robot
+        self.ik = ArmIK(model, robot)
         self.clutch = {s: Clutch(self.ik.hand_pose(s)) for s in self.ik.sides}
         self.upper = {s: np.linalg.norm(self.elbow_pos(s) - self.shoulder_pos(s)) for s in self.ik.sides}
         self.fore = {s: self.ik.forearm_length(s) for s in self.ik.sides}
@@ -175,9 +176,9 @@ class Teleop:
         self.engaged = {s: False for s in self.ik.sides}
         self.hold = {s: self.ik.hand_pose(s) for s in self.ik.sides}
         self.rot_anchor = {}   # side -> (controller rotation in torso frame, robot hand rotation) at grip-press
-        self.gripper_adr = {s: [model.jnt_qposadr[model.joint(j).id] for j in GRIPPER_JOINTS[s]]
+        self.gripper_adr = {s: [model.jnt_qposadr[model.joint(j).id] for j in robot.GRIPPER_JOINTS[s]]
                             for s in self.ik.sides}
-        self.gripper = {s: GRIPPER_OPEN for s in self.ik.sides}
+        self.gripper = {s: robot.GRIPPER_OPEN for s in self.ik.sides}
 
     def absolute_targets(self, msg, fresh):
         targets, elbows = {}, {}
@@ -214,9 +215,10 @@ class Teleop:
             q = self.relative_step(msg, fresh, dt).copy()
         # Trigger (index finger) closes the gripper: 0 = open, 1 = closed. Kinematic only; the IK
         # keeps the fingers frozen, so this just overwrites them in the returned qpos.
+        opened, closed = self.robot.GRIPPER_OPEN, self.robot.GRIPPER_CLOSED
         for s in self.ik.sides:
             if fresh and msg.get(s):
-                self.gripper[s] = GRIPPER_OPEN + msg[s].get("trigger", 0.0) * (GRIPPER_CLOSED - GRIPPER_OPEN)
+                self.gripper[s] = opened + msg[s].get("trigger", 0.0) * (closed - opened)
             q[self.gripper_adr[s]] = self.gripper[s]
         return q
 
@@ -224,10 +226,10 @@ class Teleop:
         return self.ik.config.get_transform_frame_to_world(name, "body").translation()
 
     def shoulder_pos(self, side):
-        return self.body_pos(SHOULDER_BODY[side])
+        return self.body_pos(self.robot.SHOULDER_BODY[side])
 
     def elbow_pos(self, side):
-        return self.body_pos(ELBOW_BODY[side])
+        return self.body_pos(self.robot.ELBOW_BODY[side])
 
     def robot_swivel(self, side):
         return swivel_angle(self.shoulder_pos(side), self.elbow_pos(side), self.ik.hand_pose(side).translation())
@@ -245,17 +247,12 @@ class Teleop:
         return self.ik.step(targets, dt, elbows)
 
 
-def apply(model, data, q):
-    """Advance the sim by one control tick toward joint positions q."""
-    data.ctrl[:] = q[model.jnt_qposadr[model.actuator_trnid[:, 0]]]
-    mujoco.mj_step(model, data, round(1 / RATE / model.opt.timestep))
-
-
-def control_loop(model, data, viewer=None, seconds=None):
-    teleop = Teleop(model, mode="relative" if "--relative" in sys.argv else "absolute")
+def control_loop(model, data, robot, viewer=None, seconds=None, on_tick=None, mode="absolute"):
+    """on_tick(teleop, qpos) runs after every IK step (real/quest_to_real.py sends qpos to the motors)."""
+    teleop = Teleop(model, robot, mode=mode)
     ik = teleop.ik
     print(f"mode: {teleop.mode}")
-    render = headset_view(model)
+    render = headset_view(model, robot.HEADSET_CAMERA)
     n = 0
     start = last_print = time.monotonic()
     # Per-tick target vs actual hand position, to measure how far the robot lags its target.
@@ -268,12 +265,15 @@ def control_loop(model, data, viewer=None, seconds=None):
             break
         msg = dict(server.latest)
         fresh = tick - msg.get("recv", -1e9) < STALE_S
-        apply(model, data, teleop.step(msg, fresh))
+        data.qpos[:] = teleop.step(msg, fresh)
+        mujoco.mj_forward(model, data)
+        if on_tick is not None:
+            on_tick(teleop, data.qpos)
         if viewer is not None:
             viewer.sync()
         for s in ik.sides:
             if teleop.engaged[s]:
-                tgt, hand = ik.hand[s].transform_target_to_world.translation(), data.body(HAND_BODY[s]).xpos
+                tgt, hand = ik.hand[s].transform_target_to_world.translation(), ik.hand_pose(s).translation()
                 tick_log.write(f"{tick:.4f},{msg.get('seq')},{s},{tgt[0]:.4f},{tgt[1]:.4f},{tgt[2]:.4f},"
                                f"{hand[0]:.4f},{hand[1]:.4f},{hand[2]:.4f}\n")
         if n % HEADSET_EVERY == 0 and server.clients and "seq" in msg:
@@ -299,7 +299,7 @@ def start_server_thread():
     return stop
 
 
-def self_check():
+def self_check(robot):
     # A controller raised 10 cm (WebXR +y) must lift the hand SCALE*10 cm (MuJoCo +z).
     up = XR_TO_MJ @ np.array([0, 0.1, 0])
     assert np.allclose(up, [0, 0, 0.1])
@@ -316,7 +316,7 @@ def self_check():
 
     # Absolute mode: an arm stretched straight ahead of the user's torso must give a robot hand
     # target straight ahead of the robot shoulder, whichever way the user faces in the room.
-    t = Teleop(load_model())
+    t = Teleop(robot.load_model(), robot)
     for yaw in (0.0, np.pi / 2):
         c, s_ = np.cos(yaw), np.sin(yaw)
         turn = lambda v: np.array([c * v[0] + s_ * v[2], v[1], -s_ * v[0] + c * v[2]])  # about WebXR +y
@@ -330,10 +330,10 @@ def self_check():
         assert np.allclose(targets["right"].translation(), t.shoulder_pos("right") + [reach, 0, 0], atol=1e-6)
         assert "left" not in elbows   # left controller missing -> left arm holds
 
-    # Trigger fully pressed closes the gripper.
+    # Trigger fully pressed closes that hand's gripper; the other hand stays open.
     q = t.step({"right": {"pos": [0, 1, 0], "quat": [0, 0, 0, 1], "grip": 0, "trigger": 1.0}}, True)
-    assert np.allclose(q[t.gripper_adr["right"]], GRIPPER_CLOSED)
-
+    assert np.allclose(q[t.gripper_adr["right"]], robot.GRIPPER_CLOSED)
+    assert np.allclose(q[t.gripper_adr["left"]], robot.GRIPPER_OPEN)
 
     def hand(pos, yaw_deg=0.0, grip=1.0):
         h = np.radians(yaw_deg) / 2   # rotation about WebXR +y (up)
@@ -353,18 +353,25 @@ def self_check():
 
 
 if __name__ == "__main__":
-    self_check()
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--arm", choices=ROBOTS, default="ver3", help="robot arms to drive")
+    parser.add_argument("--relative", action="store_true", help="clutch mode instead of absolute posture copy")
+    parser.add_argument("--headless", type=float, metavar="SECONDS", help="run without the viewer for this long")
+    args = parser.parse_args()
+    robot = load_robot(args.arm)
+    mode = "relative" if args.relative else "absolute"
+    self_check(robot)
     stop = start_server_thread()
-    model = load_model()
+    model = robot.load_model()
     data = mujoco.MjData(model)
     try:
-        if "--headless" in sys.argv:   # for testing with a fake client
-            ik = control_loop(model, data, seconds=float(sys.argv[sys.argv.index("--headless") + 1]))
+        if args.headless is not None:   # for testing with a fake client
+            ik = control_loop(model, data, robot, seconds=args.headless, mode=mode)
             for s in ik.sides:
                 print(s, "hand", np.round(ik.hand_pose(s).translation(), 4).tolist())
         else:
             with mujoco.viewer.launch_passive(model, data) as viewer:
-                control_loop(model, data, viewer)
+                control_loop(model, data, robot, viewer, mode=mode)
     finally:
         stop.set()
         sys.stdout.flush()

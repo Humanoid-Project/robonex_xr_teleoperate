@@ -2,8 +2,6 @@
 import mink
 import numpy as np
 
-from robot import ARM_COLLISION_BODIES, ARM_JOINTS, ARM_ROOT, ELBOW_BODY, HAND_BODY
-
 POSITION_COST = 1.0
 # 5 DOF arm cannot hold an arbitrary orientation while moving. At 0.1 orientation pulled the
 # hand 4.7 cm off a 10 cm circle; at 0.01 position error was 0.08 cm max (ik_demo, 2026-11-26).
@@ -24,9 +22,9 @@ def collision_geoms(model, bodies):
             and (model.geom_contype[g] or model.geom_conaffinity[g])]
 
 
-def collision_pairs(model, sides):
-    arm = {s: collision_geoms(model, ARM_COLLISION_BODIES[s]) for s in ("left", "right")}
-    arm_ids = {model.body(f"{s}_{ARM_ROOT}").id for s in ("left", "right")}
+def collision_pairs(model, robot, sides):
+    arm = {s: collision_geoms(model, robot.ARM_COLLISION_BODIES[s]) for s in ("left", "right")}
+    arm_ids = {model.body(f"{s}_{robot.ARM_ROOT}").id for s in ("left", "right")}
     in_arm = lambda b: b in arm_ids or (b and in_arm(model.body_parentid[b]))
     body = collision_geoms(model, [model.body(b).name for b in range(model.nbody) if not in_arm(b)])
     pairs = [(arm[s], body) for s in sides]
@@ -36,39 +34,40 @@ def collision_pairs(model, sides):
 
 
 class ArmIK:
-    def __init__(self, model, sides=("left", "right")):
+    def __init__(self, model, robot, sides=("left", "right")):
         self.model = model
+        self.robot = robot
         self.sides = sides
         self.config = mink.Configuration(model)
         self.hand = {
-            s: mink.FrameTask(HAND_BODY[s], "body", position_cost=POSITION_COST,
+            s: mink.FrameTask(robot.HAND_BODY[s], "body", position_cost=POSITION_COST,
                               orientation_cost=ORIENTATION_COST, lm_damping=LM_DAMPING)
             for s in sides
         }
-        self.elbow = {s: mink.FrameTask(ELBOW_BODY[s], "body", position_cost=ELBOW_COST,
+        self.elbow = {s: mink.FrameTask(robot.ELBOW_BODY[s], "body", position_cost=ELBOW_COST,
                                         orientation_cost=0.0, lm_damping=LM_DAMPING)
                       for s in sides}
         self.posture = mink.PostureTask(model, cost=POSTURE_COST)
         self.posture.set_target_from_configuration(self.config)
 
-        driven = [model.joint(j).id for s in sides for j in ARM_JOINTS[s]]
+        driven = [model.joint(j).id for s in sides for j in robot.ARM_JOINTS[s]]
         self.driven_dofs = [int(model.jnt_dofadr[j]) for j in driven]
         frozen = [i for i in range(model.nv) if i not in self.driven_dofs]
         self.freeze = mink.DofFreezingTask(model, dof_indices=frozen)
         self.limits = [
             mink.ConfigurationLimit(model),
             mink.VelocityLimit(model, {model.joint(j).name: MAX_JOINT_SPEED for j in driven}),
-            mink.CollisionAvoidanceLimit(model, collision_pairs(model, sides),
+            mink.CollisionAvoidanceLimit(model, collision_pairs(model, robot, sides),
                                          minimum_distance_from_collisions=MIN_GAP,
                                          collision_detection_distance=DETECT_GAP),
         ]
 
     def hand_pose(self, side):
-        return self.config.get_transform_frame_to_world(HAND_BODY[side], "body")
+        return self.config.get_transform_frame_to_world(self.robot.HAND_BODY[side], "body")
 
     def forearm_length(self, side):
         return float(np.linalg.norm(self.hand_pose(side).translation()
-                                    - self.config.get_transform_frame_to_world(ELBOW_BODY[side], "body").translation()))
+                                    - self.config.get_transform_frame_to_world(self.robot.ELBOW_BODY[side], "body").translation()))
 
     def step(self, targets, dt, elbows=None):
         """targets: {side: mink.SE3}; sides without a target hold their pose.

@@ -1,18 +1,26 @@
-"""Step 2: show G1 and swing each driven arm joint in turn, to check names and directions.
+"""Show the robot and swing each driven arm joint in turn, to check names and directions.
 
-Kinematic only (qpos + mj_forward, no physics).  Run:  python view_g1.py
+Kinematic only (qpos + mj_forward, no physics).  Run:  python view_robot.py [--arm g1]
 """
+import argparse
 import math
+import sys
 import time
+from pathlib import Path
 
 import mujoco
 import mujoco.viewer
 
-from robot import ARM_JOINTS, load_model
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-model = load_model()
+from robot_control import ROBOTS, load_robot
+
+parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+parser.add_argument("--arm", choices=ROBOTS, default="ver3")
+robot = load_robot(parser.parse_args().arm)
+model = robot.load_model()
 data = mujoco.MjData(model)
-joints = ARM_JOINTS["left"] + ARM_JOINTS["right"]
+joints = robot.ARM_JOINTS["left"] + robot.ARM_JOINTS["right"]
 qadr = [model.jnt_qposadr[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, j)] for j in joints]
 SECONDS_PER_JOINT = 3
 

@@ -10,7 +10,7 @@ import threading
 import time
 
 import arm_bridge
-from slider_link import TargetSender
+from udp_link import TargetSender
 
 
 class FakeBus:

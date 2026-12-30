@@ -1,15 +1,16 @@
-"""Latency report for a teleop.py run.  Run:  python latency_report.py [latency.csv ticks.csv]
+"""Latency report for a teleop_arm.py run.  Run:  python latency_report.py [latency.csv ticks.csv]
 
 1. Pose -> robot view on the headset panel (logs/latency_*.csv), split into stages.
 2. How far the robot hand trails its target in time (logs/ticks_*.csv), from the IK speed limit.
 """
 import csv
-import glob
 import sys
+from pathlib import Path
 
 import numpy as np
 
 RATE = 50
+LOGS = Path(__file__).resolve().parents[1] / "xr" / "logs"
 
 
 def pipeline(path):
@@ -55,8 +56,8 @@ def tracking_lag(path, max_lag=25):
 
 
 if __name__ == "__main__":
-    lat = sys.argv[1] if len(sys.argv) > 2 else sorted(glob.glob("logs/latency_*.csv"))[-1]
-    ticks = sys.argv[2] if len(sys.argv) > 2 else sorted(glob.glob("logs/ticks_*.csv"))[-1]
+    lat = sys.argv[1] if len(sys.argv) > 2 else sorted(LOGS.glob("latency_*.csv"))[-1]
+    ticks = sys.argv[2] if len(sys.argv) > 2 else sorted(LOGS.glob("ticks_*.csv"))[-1]
     pipeline(lat)
     print()
     tracking_lag(ticks)

@@ -1,6 +1,6 @@
 """Quest 3 -> real RoboNex Ver.3 arms.
 
-Runs the sim/robonex_ver3 teleop on this computer and sends its arm joint angles (= motor positions, same
+Runs the teleop_arm.py Ver.3 teleop on this computer and sends its arm joint angles (= motor positions, same
 joints, axes and zeros as the robonex_description model) over UDP to arm_bridge.py on the robot computer.
 arm_bridge.py owns the CAN buses and every motor safety step: preflight check, Enter confirmation,
 move to zero, speed / acceleration limiter, joint limits, hold when targets stop, return to zero and stop.
@@ -17,15 +17,14 @@ import sys
 import time
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO / "sim" / "robonex_ver3"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import mujoco
 import mujoco.viewer
 
-import teleop
-from robot import ARM_JOINTS, load_model
-from slider_link import TargetSender
+import teleop_arm as teleop
+from robot_control import robot_ver3 as robot
+from udp_link import TargetSender
 
 VARIANT = "ver3"       # arm_bridge.py (and mujoco_to_real.py) drop packets of another variant
 STATUS_FRESH_S = 0.5   # robot status older than this is ignored (it is sent every 0.1 s)
@@ -37,7 +36,7 @@ class RealLink:
     def __init__(self, host, model, out=print, log_file=None):
         self.sender = TargetSender(host, VARIANT)
         self.adr = {j.removesuffix("_joint"): int(model.jnt_qposadr[model.joint(j).id])
-                    for side in ARM_JOINTS for j in ARM_JOINTS[side]}   # actuator name -> qpos index
+                    for side in robot.ARM_JOINTS for j in robot.ARM_JOINTS[side]}   # actuator name -> qpos index
         self.status, self.status_at, self.printed = None, -1e9, 0.0
         self.out = out
         self.log, self.t0 = None, time.monotonic()
@@ -88,15 +87,15 @@ class RealLink:
 
 
 def self_test():
-    """Loopback against slider_link's own receiver: packet names and values, then a sync request."""
+    """Loopback against udp_link's own receiver: packet names and values, then a sync request."""
     import numpy as np
-    from slider_link import TargetBox, TargetReceiver
+    from udp_link import TargetBox, TargetReceiver
 
     box = TargetBox()
     rx = TargetReceiver("127.0.0.1", VARIANT, box)
     rx.start()
-    model = load_model()
-    t = teleop.Teleop(model)
+    model = robot.load_model()
+    t = teleop.Teleop(model, robot)
     import io
     log = io.StringIO()
     link = RealLink("127.0.0.1", model, out=lambda _: None, log_file=log)
@@ -141,9 +140,9 @@ def main():
         return self_test()
     if not args.robot_host:
         parser.error("--robot-host is required")
-    teleop.self_check()
+    teleop.self_check(robot)
     stop = teleop.start_server_thread()
-    model = load_model()
+    model = robot.load_model()
     data = mujoco.MjData(model)
     log_file = None
     if not args.no_log:
@@ -156,14 +155,14 @@ def main():
           "closing the viewer makes the robot hold its position")
     try:
         with mujoco.viewer.launch_passive(model, data) as viewer:
-            teleop.control_loop(model, data, viewer, on_tick=link)
+            teleop.control_loop(model, data, robot, viewer, on_tick=link)
     finally:
         link.sender.close()
         if log_file:
             log_file.close()
         stop.set()
         sys.stdout.flush()
-        os._exit(0)   # same MuJoCo 4.0.1 viewer shutdown segfault as teleop.py
+        os._exit(0)   # same MuJoCo 4.0.1 viewer shutdown segfault as teleop_arm.py
 
 
 if __name__ == "__main__":

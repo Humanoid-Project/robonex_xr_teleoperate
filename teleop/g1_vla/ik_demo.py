@@ -14,7 +14,7 @@ import numpy as np
 
 from ik import ArmIK, pose
 from robot import ARM_JOINTS, HAND_BODY, load_model
-from teleop import apply
+from teleop_g1_vla import apply
 
 RATE = 50           # Hz, same loop rate the teleop will use
 RADIUS = 0.05       # m
