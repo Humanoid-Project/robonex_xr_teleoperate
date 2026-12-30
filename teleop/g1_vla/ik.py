@@ -40,10 +40,11 @@ def collision_pairs(model, sides):
 
 
 class ArmIK:
-    def __init__(self, model, sides=ACTIVE_SIDES):
+    def __init__(self, model, sides=ACTIVE_SIDES, q=None):
+        """q: start configuration (default qpos0); the posture task holds it."""
         self.model = model
         self.sides = sides
-        self.config = mink.Configuration(model)
+        self.config = mink.Configuration(model, None if q is None else q.copy())
         self.hand = {
             s: mink.FrameTask(HAND_BODY[s], "body", position_cost=POSITION_COST,
                               orientation_cost=ORIENTATION_COST, lm_damping=LM_DAMPING)

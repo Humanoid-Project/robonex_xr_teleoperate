@@ -38,6 +38,9 @@ ARM_COLLISION_BODIES = {s: [f"{s}_{n}" for n in (
 KP = {**{j: 150.0 for s in ACTIVE_SIDES for j in ARM_JOINTS[s][:5]},
       **{j: 30.0 for s in ACTIVE_SIDES for j in ARM_JOINTS[s][5:]},
       **{j: 700.0 for s in ACTIVE_SIDES for j in GRIPPER_JOINTS[s]}}
+# Fixed joints are frozen at 0 except these (rad): the idle left arm hangs down instead of holding its
+# forearm forward at hand height (0.888 m, inside a 0.90 m table).
+FIXED_POSE = {"left_shoulder_roll_joint": 0.15, "left_elbow_joint": 1.4}
 # Behind the robot, looking down. The MJCF pelvis sits at 0.793 m.
 HEADSET_CAMERA = {"lookat": [0.25, 0, 0.943], "distance": 1.4, "elevation": -45}
 
@@ -59,7 +62,15 @@ def load_spec():
             spec.delete(a)
     for j in list(spec.joints):
         if j.name not in KP:
+            if j.name in FIXED_POSE:             # bake the angle into the child body, then weld it
+                body = spec.body(j.name.replace("_joint", "_link"))
+                turn = np.zeros(4)
+                mujoco.mju_axisAngle2Quat(turn, j.axis, FIXED_POSE[j.name])
+                mujoco.mju_mulQuat(body.quat, body.quat.copy(), turn)
             spec.delete(j)
+    for site in list(spec.sites):
+        if site.name == "com_marker":            # red ball on the floor from the LeRobot scene
+            spec.delete(site)
     for a in spec.actuators:
         torque = a.ctrlrange.copy()              # MJCF motors: ctrlrange is the torque / force limit
         a.set_to_position(kp=KP[a.target], dampratio=1.0)

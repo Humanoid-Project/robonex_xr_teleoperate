@@ -38,7 +38,7 @@ ws.onmessage = async (e) => {
 let seq = 0;
 
 // A textured quad that shows the MuJoCo view, floating in front of the user.
-const PANEL_W = 0.8, PANEL_H = 0.6, PANEL_DIST = 0.9;
+const PANEL_W = 0.8, PANEL_W_WIDE = 1.1, PANEL_DIST = 0.9;   // m; wide = 2:1 view with robot cameras (g1_vla)
 function makePanel(gl) {
   const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
   const prog = gl.createProgram();
@@ -61,7 +61,7 @@ function makePanel(gl) {
   return (views, layer, head, time) => {
     if (!M && head) {  // place once, in front of where the head was at the first frame
       const h = head.transform.position;
-      M = new Float32Array([PANEL_W / 2, 0, 0, 0, 0, PANEL_H / 2, 0, 0, 0, 0, 1, 0,
+      M = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0,
                             h.x, h.y - 0.15, h.z - PANEL_DIST, 1]);
     }
     if (frame && frame !== shown) {
@@ -73,6 +73,9 @@ function makePanel(gl) {
         ws.send(JSON.stringify({ shown: frameMeta.frame, t: performance.timeOrigin + time }));
     }
     if (!M || !hasImage) return;
+    const aspect = shown.width / shown.height;     // height follows the image, so no view is stretched
+    M[0] = (aspect > 1.5 ? PANEL_W_WIDE : PANEL_W) / 2;
+    M[5] = M[0] / aspect;
     gl.useProgram(prog);
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     const loc = gl.getAttribLocation(prog, 'a');

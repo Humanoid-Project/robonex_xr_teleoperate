@@ -27,6 +27,7 @@ from xr import server
 from ik import ArmIK
 from robot import (HEADSET_CAMERA, ELBOW_BODY, GRIPPER_CLOSED, GRIPPER_JOINTS, GRIPPER_OPEN, HAND_BODY,
                    SHOULDER_BODY)
+import scene
 from scene import load_model
 
 RATE = 50             # Hz control loop
@@ -36,21 +37,67 @@ STALE_S = 0.10        # hold the arm if no fresh message for this long
 JUMP_M = 0.15         # controller moved more than this in one tick -> re-anchor, don't follow
 HEADSET_EVERY = 3     # send a view to the headset every N ticks (50/3 = ~17 fps)
 GLITCH_M = 0.15       # body-tracked wrist this far from the controller -> controller glitched
+ENTER = 257           # GLFW key code: Enter in the MuJoCo window starts a new episode
+NEW_EPISODE = threading.Event()
 
 
-def headset_view(model):
-    """Camera behind G1 (it faces +x), so the user's right is the robot's right on screen."""
-    renderer = mujoco.Renderer(model, 480, 640)
-    cam = mujoco.MjvCamera()
+ROBOT_CAMERAS = ("head_camera", "right_wrist_cam")   # MJCF cameras shown beside the main view
+CAM_W, CAM_H = 640, 480   # robot camera render size; halved for the headset and for a small viewer
+
+
+def aim(cam):
+    """Point a free camera at the main view: behind the robot, looking down."""
     cam.lookat[:] = HEADSET_CAMERA["lookat"]
     cam.distance, cam.azimuth, cam.elevation = HEADSET_CAMERA["distance"], 0, HEADSET_CAMERA["elevation"]
+    return cam
 
-    def render(data):
-        renderer.update_scene(data, cam)
-        buf = io.BytesIO()
-        Image.fromarray(renderer.render()).save(buf, "JPEG", quality=70)
-        return buf.getvalue()
+
+def views(model):
+    """render(data, main) -> (main view or None, [robot camera images]).
+
+    Main view: camera behind G1 (it faces +x), so the user's right is the robot's right, 640x480.
+    Robot cameras: CAM_W x CAM_H each.
+    """
+    main_r, cam_r = mujoco.Renderer(model, 480, 640), mujoco.Renderer(model, CAM_H, CAM_W)
+    cam = aim(mujoco.MjvCamera())
+
+    def render(data, main=True):
+        side = []
+        for name in ROBOT_CAMERAS:
+            cam_r.update_scene(data, name)
+            side.append(cam_r.render().copy())
+        if not main:
+            return None, side
+        main_r.update_scene(data, cam)
+        return main_r.render(), side
     return render
+
+
+def split_jpeg(main, side):
+    """Headset panel, 960x480: main view on the left, robot cameras (half size) stacked on the right."""
+    w, h = CAM_W // 2, CAM_H // 2
+    sheet = np.zeros((480, 640 + w, 3), np.uint8)
+    sheet[:, :640] = main
+    for i, img in enumerate(side):
+        sheet[i * h:(i + 1) * h, 640:] = img[::2, ::2]
+    buf = io.BytesIO()
+    Image.fromarray(sheet).save(buf, "JPEG", quality=70)
+    return buf.getvalue()
+
+
+def overlay(viewer, side):
+    """Robot camera images stacked at the top right of the 3D view in the laptop viewer window: full size
+    when two fit in the window height, else half size."""
+    vp = viewer.viewport
+    if vp is None:
+        return
+    k = 1 if vp.height >= 2 * CAM_H and vp.width >= 2 * CAM_W else 2
+    w, h = CAM_W // k, CAM_H // k
+    if vp.width < 2 * w:
+        return
+    right, top = vp.left + vp.width - w, vp.bottom + vp.height
+    viewer.set_images([(mujoco.MjrRect(right, top - (i + 1) * h, w, h), np.ascontiguousarray(img[::k, ::k]))
+                       for i, img in enumerate(side)])
 
 
 # WebXR (x right, y up, -z forward)  ->  MuJoCo / G1 (x forward, y left, z up)
@@ -168,8 +215,8 @@ class Teleop:
     relative: the older clutch mode, hand follows controller motion since grip-press.
     """
 
-    def __init__(self, model, use_elbow=True, mode="absolute"):
-        self.ik = ArmIK(model)
+    def __init__(self, model, use_elbow=True, mode="absolute", q=None):
+        self.ik = ArmIK(model, q=q)
         self.clutch = {s: Clutch(self.ik.hand_pose(s)) for s in self.ik.sides}
         self.upper = {s: np.linalg.norm(self.elbow_pos(s) - self.shoulder_pos(s)) for s in self.ik.sides}
         self.fore = {s: self.ik.forearm_length(s) for s in self.ik.sides}
@@ -255,10 +302,18 @@ def apply(model, data, q):
 
 
 def control_loop(model, data, viewer=None, seconds=None):
-    teleop = Teleop(model, mode="relative" if "--relative" in sys.argv else "absolute")
+    rng = np.random.default_rng()
+    mode = "relative" if "--relative" in sys.argv else "absolute"
+
+    def new_episode():
+        """Robot to the scene's home pose, cube and target to new random places, IK restarted there."""
+        scene.reset(model, data, rng)
+        return Teleop(model, mode=mode, q=data.qpos)
+
+    teleop = new_episode()
     ik = teleop.ik
-    print(f"mode: {teleop.mode}")
-    render = headset_view(model)
+    print(f"mode: {teleop.mode}  (Enter in the MuJoCo window: new episode)")
+    render = views(model)
     n = 0
     start = last_print = time.monotonic()
     # Per-tick target vs actual hand position, to measure how far the robot lags its target.
@@ -269,6 +324,11 @@ def control_loop(model, data, viewer=None, seconds=None):
         tick = time.monotonic()
         if seconds is not None and tick - start > seconds:
             break
+        if NEW_EPISODE.is_set():
+            NEW_EPISODE.clear()
+            teleop = new_episode()
+            ik = teleop.ik
+            print("new episode")
         msg = dict(server.latest)
         fresh = tick - msg.get("recv", -1e9) < STALE_S
         apply(model, data, teleop.step(msg, fresh))
@@ -279,13 +339,19 @@ def control_loop(model, data, viewer=None, seconds=None):
                 tgt, hand = ik.hand[s].transform_target_to_world.translation(), data.body(HAND_BODY[s]).xpos
                 tick_log.write(f"{tick:.4f},{msg.get('seq')},{s},{tgt[0]:.4f},{tgt[1]:.4f},{tgt[2]:.4f},"
                                f"{hand[0]:.4f},{hand[1]:.4f},{hand[2]:.4f}\n")
-        if n % HEADSET_EVERY == 0 and server.clients and "seq" in msg:
-            server.send_frame(render(data), n, msg["seq"], tick)
+        headset = server.clients and "seq" in msg
+        if n % HEADSET_EVERY == 0 and (headset or viewer is not None):
+            main, side = render(data, main=headset)
+            if viewer is not None:
+                overlay(viewer, side)
+            if headset:
+                server.send_frame(split_jpeg(main, side), n, msg["seq"], tick)
         if tick - last_print > 0.5:
             last_print = tick
             state = " ".join(f"{s[0].upper()}:{'ON ' if teleop.engaged[s] else 'off'}" for s in ik.sides)
             body = "body" if msg.get("body") else "no-body"
-            print(f"{state}  fresh={fresh}  {body}")
+            done = "  SUCCESS" if scene.success(model, data) else ""
+            print(f"{state}  fresh={fresh}  {body}{done}")
         time.sleep(max(0.0, 1 / RATE - (time.monotonic() - tick)))
     return ik
 
@@ -366,7 +432,9 @@ if __name__ == "__main__":
             for s in ik.sides:
                 print(s, "hand", np.round(ik.hand_pose(s).translation(), 4).tolist())
         else:
-            with mujoco.viewer.launch_passive(model, data) as viewer:
+            with mujoco.viewer.launch_passive(model, data,
+                                              key_callback=lambda k: k == ENTER and NEW_EPISODE.set()) as viewer:
+                aim(viewer.cam)
                 control_loop(model, data, viewer)
     finally:
         stop.set()
