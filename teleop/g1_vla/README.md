@@ -1,7 +1,17 @@
 # g1_vla
 
 G1 right arm + Dex1-1 gripper teleop with physics, for recording VLA demonstrations (pick and place).
-Setup and run commands: [main README](../../README.md#22--g1-vla-scene).
+Installation, certificate, password and Quest connection: [main README](../../README.md).
+
+## Run
+
+```bash
+cd teleop/g1_vla
+export G1_MJCF=/path/to/unitree-g1-mujoco/assets/scene_33dof.xml
+python teleop_g1_vla.py        # right grip: arm follows, right trigger: gripper closes
+python ik_demo.py --headless   # IK and servo tracking check, no Quest
+python grasp_test.py           # scripted cube pick, slip check (--show to watch)
+```
 
 ## Model and measurements
 

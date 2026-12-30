@@ -7,10 +7,10 @@
 
 <p align="center">
   <a href="https://youtu.be/ZklDPx4_-jE" target="_blank">
-    <img src="https://img.youtube.com/vi/ZklDPx4_-jE/maxresdefault.jpg" alt="RoboNex upper-body teleoperation test" width="75%">
+    <img src="https://img.youtube.com/vi/ZklDPx4_-jE/maxresdefault.jpg" alt="RoboNex Ver.3 (Arm 10DoF)" width="75%">
   </a>
 </p>
-<p align="center"><b>RoboNex upper-body teleoperation test (2026-12-03)</b></p>
+<p align="center"><b>RoboNex Ver.3 (Arm 10DoF)</b></p>
 
 # 0. 📖 Introduction
 
@@ -25,7 +25,6 @@ Quest 3 browser (WebXR) <-- Wi-Fi --> laptop (IK, MuJoCo) -- UDP --> robot compu
 | :--- | :---: | :---: |
 | RoboNex Ver.3 (5-DoF arms) | ✅ | ✅ |
 | Unitree G1 (5 of 7 arm joints) + Dex1 gripper | ✅ | - |
-| Unitree G1 right arm (7-DoF) + Dex1-1 gripper, with physics | ✅ | - |
 
 # 1. 📦 Installation
 
@@ -75,7 +74,6 @@ Environment variables
 | `XR_TOKEN` | Connection password for the Quest page | Random per run |
 | `ROBONEX_DESCRIPTION_ROOT` | robonex_description checkout (Ver.3) | Sibling `robonex_description` |
 | `G1_URDF` | `g1_29dof_mode_15_with_dex1_1.urdf` with its `meshes/` folder, for `--arm g1` | - |
-| `G1_MJCF` | `assets/scene_33dof.xml` of [lerobot/unitree-g1-mujoco](https://huggingface.co/lerobot/unitree-g1-mujoco), for `g1_vla` | - |
 
 # 2. 💻 Simulation
 
@@ -102,33 +100,19 @@ python teleop_arm.py --arm g1      # Unitree G1 + Dex1
 
 > **Note:** One headset can connect at a time.
 
-## 2.2 🧊 G1 VLA Scene
-
-The G1 right arm picks up a cube from a table, with physics. Details: [g1_vla/README.md](teleop/g1_vla/README.md).
-
-```bash
-cd teleop/g1_vla
-export G1_MJCF=/path/to/unitree-g1-mujoco/assets/scene_33dof.xml
-python teleop_g1_vla.py            # connect the Quest as in 2.1
-```
-
-## 2.3 🧪 Check Without the Quest
+## 2.2 🧪 Check Without the Quest
 
 ```bash
 cd teleop
 python utils/ik_demo.py --headless      # IK accuracy and body clearance (--arm g1 for the G1)
-python g1_vla/ik_demo.py --headless     # G1 VLA arm: IK and servo tracking
-python g1_vla/grasp_test.py             # G1 VLA arm: scripted cube pick (--show to watch)
 ```
 
-## 2.4 🔚 Exit
+## 2.3 🔚 Exit
 
 Close the MuJoCo viewer.
 
 # 3. 🤖 Real Robot
 
-> ![Warning](https://img.shields.io/badge/Warning-Important-red)
->
 > 1. Fix the robot in place, keep people away from the arms, and keep the emergency stop in reach.
 > 2. The arms move to zero as soon as you press Enter on the robot computer.
 > 3. Match your arms to the robot's pose before holding grip: the robot moves to your posture at up to 3 rad/s.
@@ -200,8 +184,7 @@ robonex_xr_teleoperate/
     │   ├── safety.py, udp_link.py  # copied from robonex_rl_lab deploy (motor safety, UDP packets)
     │   ├── requirements.txt    # robot computer
     │   └── test_arm_bridge.py  # whole flow on fake motors
-    ├── g1_vla/                 # G1 right arm + Dex1-1 with physics, for VLA data (robot.py, scene.py,
-    │                           #   ik.py, teleop_g1_vla.py, ik_demo.py, grasp_test.py, README.md)
+    ├── g1_vla/                 # see g1_vla/README.md
     └── utils/
         ├── ik_demo.py          # IK test without the Quest (--headless for numbers)
         ├── view_robot.py       # model viewer, swings each arm joint
@@ -213,14 +196,6 @@ robonex_xr_teleoperate/
 
 See the [device document](Device.md).
 
-# 6. 🙏 Acknowledgement
-
-1. https://github.com/unitreerobotics/xr_teleoperate (README layout)
-2. https://github.com/google-deepmind/mujoco
-3. https://github.com/kevinzakka/mink
-4. https://github.com/unitreerobotics/unitree_ros
-5. https://huggingface.co/lerobot/unitree-g1-mujoco
-
-# 7. 📄 License
+# 6. 📄 License
 
 Licensed under the [Apache License 2.0](LICENSE). Copyright 2026 RoboNex. See [NOTICE](NOTICE).
