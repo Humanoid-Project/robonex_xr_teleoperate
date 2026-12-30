@@ -2,6 +2,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.12+-silver.svg)](https://www.python.org)
 [![MuJoCo](https://img.shields.io/badge/MuJoCo-4.0.1-silver.svg)](https://mujoco.org)
+[![Meta Quest](https://img.shields.io/badge/Meta%20Quest-3-silver.svg)](https://www.meta.com/quest/quest-3/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
 Meta Quest 3 teleoperation for the RoboNex humanoid arms
