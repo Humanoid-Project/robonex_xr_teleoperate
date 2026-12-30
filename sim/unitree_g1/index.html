@@ -17,9 +17,9 @@
 <div id="log">WebSocket 연결 중...</div>
 <script>
 const log = (s) => document.getElementById('log').textContent = s;
-const ws = new WebSocket(`wss://${location.host}/ws`);
+const ws = new WebSocket(`wss://${location.host}/ws${location.search}`);
 ws.onopen = () => log('WebSocket 연결됨. 시작 버튼을 누르세요.');
-ws.onclose = () => log('WebSocket 끊김. 페이지를 새로고침하세요.');
+ws.onclose = (e) => log(e.code === 1008 ? '다른 기기가 이미 접속 중입니다.' : 'WebSocket 끊김. 주소의 token을 확인하고 페이지를 새로고침하세요.');
 let frame = null;      // newest MuJoCo view (ImageBitmap) from the laptop
 let frameMeta = null;  // {frame, pose_seq} of that view, for latency measurement
 let nextMeta = null;   // meta text that arrives just before each JPEG

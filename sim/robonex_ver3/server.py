@@ -7,14 +7,18 @@ import asyncio
 import csv
 import http
 import json
+import os
+import secrets
 import ssl
 import time
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from websockets.asyncio.server import serve
 
 ROOT = Path(__file__).parent
 PORT = 8443
+TOKEN = os.environ.get("XR_TOKEN") or secrets.token_urlsafe(8)
 PRINT_HZ = 5
 
 latest = {}        # newest message only; older ones are dropped on purpose (read as server.latest)
@@ -79,9 +83,13 @@ def gap_stats(gaps):
 
 
 def page(connection, request):
-    if request.path == "/ws":
+    url = urlsplit(request.path)
+    if url.path == "/ws":
+        given = parse_qs(url.query).get("token", [""])[0]
+        if not secrets.compare_digest(given.encode(), TOKEN.encode()):
+            return connection.respond(http.HTTPStatus.FORBIDDEN, "wrong token\n")
         return None  # continue with the WebSocket handshake
-    if request.path != "/":
+    if url.path != "/":
         return connection.respond(http.HTTPStatus.NOT_FOUND, "not found\n")
     response = connection.respond(http.HTTPStatus.OK, (ROOT / "index.html").read_text())
     del response.headers["Content-Type"]
@@ -90,6 +98,10 @@ def page(connection, request):
 
 
 async def handler(ws, writer):
+    if clients:
+        print(f"rejected (another headset is connected): {ws.remote_address}")
+        await ws.close(1008, "another headset is connected")
+        return
     print(f"connected: {ws.remote_address}")
     clients[ws] = None
     try:
@@ -162,8 +174,8 @@ async def serve_quest(until):
         latency_writer = csv.writer(lf)
         latency_writer.writerow(LATENCY_COLUMNS)
         async with serve(lambda ws: handler(ws, writer), "0.0.0.0", PORT,
-                         ssl=ctx, process_request=page):
-            print(f"open https://<laptop IP>:{PORT} on the Quest  (log: {log_path.name})")
+                         ssl=ctx, process_request=page, ping_interval=5, ping_timeout=5):
+            print(f"open https://<laptop IP>:{PORT}/?token={TOKEN} on the Quest  (log: {log_path.name})")
             ping_task = asyncio.create_task(pinger())
             try:
                 await until
