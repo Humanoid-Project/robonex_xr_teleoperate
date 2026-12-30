@@ -1,7 +1,10 @@
-<div align="center">
-  <h1 align="center">robonex_xr_teleoperate</h1>
-  <p align="center">Meta Quest 3 teleoperation for the RoboNex humanoid arms</p>
-</div>
+# robonex_xr_teleoperate
+
+[![Python](https://img.shields.io/badge/Python-3.12+-silver.svg)](https://www.python.org)
+[![MuJoCo](https://img.shields.io/badge/MuJoCo-4.0.1-silver.svg)](https://mujoco.org)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+
+Meta Quest 3 teleoperation for the RoboNex humanoid arms
 
 # 📺 Video Demo
 
