@@ -7,6 +7,8 @@ POSITION_COST = 1.0
 # hand 4.7 cm off a 10 cm circle; at 0.01 position error was 0.08 cm max (ik_demo, 2026-11-26).
 ORIENTATION_COST = 0.01
 POSTURE_COST = 1e-2         # keeps the elbow near the zero pose in the null space
+HOME_GAP = 0.02             # m, MIN_GAP for the automatic move to zero (the zero pose itself has 2.6 cm)
+HOME_SPEED = 0.5            # rad/s, automatic move to the zero pose
 MAX_JOINT_SPEED = 3.0       # rad/s, caps how fast IK may swing a joint
 LM_DAMPING = 1.0            # smooths motion near singularities / unreachable targets
 # Elbow target from the human swivel angle. Replay of logs/elbow_20261126_144317.jsonl:
@@ -62,6 +64,26 @@ class ArmIK:
                                          collision_detection_distance=DETECT_GAP),
         ]
 
+        self.zero = self.config.q.copy()
+        self.driven_qpos = [int(model.jnt_qposadr[j]) for j in driven]
+        self.home = mink.PostureTask(model, cost=1.0)
+        self.home.set_target(self.zero)
+        self.home_limits = [self.limits[0],
+                            mink.VelocityLimit(model, {model.joint(j).name: HOME_SPEED for j in driven}),
+                            mink.CollisionAvoidanceLimit(model, collision_pairs(model, robot, sides),
+                                                         minimum_distance_from_collisions=HOME_GAP,
+                                                         collision_detection_distance=DETECT_GAP)]
+
+    def home_error(self):
+        return float(np.abs(self.config.q - self.zero)[self.driven_qpos].max())
+
+    def home_step(self, dt):
+        """One step of every driven joint toward the zero pose, keeping HOME_GAP to the body and the other arm."""
+        v = mink.solve_ik(self.config, [self.home], dt, "daqp", limits=self.home_limits, constraints=[self.freeze])
+        if np.isfinite(v).all():
+            self.config.integrate_inplace(v, dt)
+        return self.config.q
+
     def hand_pose(self, side):
         return self.config.get_transform_frame_to_world(self.robot.HAND_BODY[side], "body")
 
@@ -81,7 +103,8 @@ class ArmIK:
                 tasks.append(self.elbow[s])
         v = mink.solve_ik(self.config, tasks, dt, "daqp",
                           limits=self.limits, constraints=[self.freeze])
-        self.config.integrate_inplace(v, dt)
+        if np.isfinite(v).all():
+            self.config.integrate_inplace(v, dt)
         return self.config.q
 
 

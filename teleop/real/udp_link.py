@@ -1,7 +1,7 @@
 """UDP link between quest_to_real.py (laptop, sender) and arm_bridge.py (robot, receiver).
 
 Copied from robonex_rl_lab deploy/etc/mujoco_real_bridge/slider_link.py (f7f064e) without viewer_loop; the packet
-format is unchanged, so arm_bridge.py also accepts slider_sender.py.
+format only gained the optional "homing" and "stop" flags, so arm_bridge.py also accepts slider_sender.py.
 """
 from __future__ import annotations
 
@@ -26,13 +26,15 @@ class TargetBox:
         self._stamp = None
         self._session = None
         self._closed = False
+        self._homing = self._stop = False
         self._sync = None
 
-    def put(self, targets, stamp, session):
+    def put(self, targets, stamp, session, homing=False, stop=False):
         with self._lock:
             self._targets = dict(targets)
             self._stamp = stamp
             self._session = session
+            self._homing, self._stop = homing, stop
 
     def close(self):
         with self._lock:
@@ -41,6 +43,10 @@ class TargetBox:
     def latest(self):
         with self._lock:
             return self._targets, self._stamp, self._session, self._closed
+
+    def snapshot(self):
+        with self._lock:
+            return self._targets, self._stamp, self._homing, self._stop
 
     def set_sync(self, values):
         with self._lock:
@@ -51,11 +57,12 @@ class TargetBox:
             return None if self._sync is None else dict(self._sync)
 
 
-def encode_targets(variant, session, seq, targets):
+def encode_targets(variant, session, seq, targets, homing=False, stop=False):
+    flags = {name: True for name, on in (("homing", homing), ("stop", stop)) if on}
     return json.dumps({
         "protocol": PROTOCOL, "kind": "targets", "variant": variant,
         "session": session, "seq": seq,
-        "targets": {name: float(value) for name, value in targets.items()},
+        "targets": {name: float(value) for name, value in targets.items()}, **flags,
     }, separators=(",", ":")).encode()
 
 
@@ -74,7 +81,8 @@ def decode_targets(payload, variant):
     for name, value in targets.items():
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise ValueError(f"target {name} is not a finite number")
-    return session, seq, {name: float(value) for name, value in targets.items()}
+    return (session, seq, {name: float(value) for name, value in targets.items()},
+            message.get("homing") is True, message.get("stop") is True)
 
 
 def encode_status(state, note, rows, sync=None):
@@ -132,7 +140,7 @@ class TargetReceiver:
             self.last_reject = f"packet from {address[0]} ignored (only {self.peer} is accepted)"
             return
         try:
-            session, seq, targets = decode_targets(payload, self.variant)
+            session, seq, targets, homing, stop = decode_targets(payload, self.variant)
         except ValueError as error:
             self.rejected += 1
             self.last_reject = str(error)
@@ -144,7 +152,7 @@ class TargetReceiver:
             return
         self.seq = seq
         self.reply_to = address
-        self.box.put(targets, self.clock(), session)
+        self.box.put(targets, self.clock(), session, homing, stop)
 
     def set_idle(self, state, note=""):
         self._idle = None if state is None else (state, note)
@@ -191,10 +199,10 @@ class TargetSender:
         self.sock.setblocking(False)
         self.send_errors = 0
 
-    def send(self, targets):
+    def send(self, targets, homing=False, stop=False):
         self.seq += 1
         try:
-            self.sock.sendto(encode_targets(self.variant, self.session, self.seq, targets), self.address)
+            self.sock.sendto(encode_targets(self.variant, self.session, self.seq, targets, homing, stop), self.address)
         except OSError:
             self.send_errors += 1
 

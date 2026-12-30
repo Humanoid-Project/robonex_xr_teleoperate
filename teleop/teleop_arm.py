@@ -10,6 +10,7 @@ import os
 import sys
 import threading
 import time
+import traceback
 
 # Headset-view renderer must use GLFW like the laptop viewer: an EGL renderer next to the
 # viewer failed ("Failed to make the EGL context current") or hung (2026-11-26).
@@ -31,6 +32,8 @@ GRIP_ON = 0.5         # grip value that engages the clutch
 STALE_S = 0.10        # hold the arm if no fresh message for this long
 JUMP_M = 0.15         # controller moved more than this in one tick -> re-anchor, don't follow
 HEADSET_EVERY = 3     # send a view to the headset every N ticks (50/3 = ~17 fps)
+MAX_HAND_SPEED = 5.0  # m/s, faster than this between two messages is a tracking jump
+MIN_BONE_M = 0.01     # shorter tracked arm segments are invalid
 GLITCH_M = 0.15       # body-tracked wrist this far from the controller -> controller glitched
 
 
@@ -110,6 +113,8 @@ def human_swivel(side, msg):
     if not (body.get("arm-upper") and body.get("arm-lower") and body.get("hand-wrist")):
         return None
     s, e, w = (XR_TO_MJ @ np.asarray(body[k], float) for k in ("arm-upper", "arm-lower", "hand-wrist"))
+    if min(np.linalg.norm(e - s), np.linalg.norm(w - e), np.linalg.norm(w - s)) < MIN_BONE_M:
+        return None
     return swivel_angle(s, e, w)
 
 
@@ -136,7 +141,10 @@ def body_points(side, msg):
     keys = ("arm-upper", "arm-lower", "hand-wrist")
     if not all(body.get(k) for k in keys):
         return None
-    return [XR_TO_MJ @ np.asarray(body[k], float) for k in keys]
+    s, e, w = (XR_TO_MJ @ np.asarray(body[k], float) for k in keys)
+    if min(np.linalg.norm(e - s), np.linalg.norm(w - e)) < MIN_BONE_M:
+        return None
+    return [s, e, w]
 
 
 def torso_frame(msg):
@@ -173,25 +181,44 @@ class Teleop:
         self.fore = {s: self.ik.forearm_length(s) for s in self.ik.sides}
         self.use_elbow = use_elbow
         self.mode = mode
+        self.homing = False
         self.engaged = {s: False for s in self.ik.sides}
         self.hold = {s: self.ik.hand_pose(s) for s in self.ik.sides}
+        self.accepted = {}   # side -> (elbow + wrist in the torso frame, Quest time ms) last followed
+        self.jumped = {s: False for s in self.ik.sides}   # tracking jump: hold until it returns or grip is released
         self.rot_anchor = {}   # side -> (controller rotation in torso frame, robot hand rotation) at grip-press
         self.gripper_adr = {s: [model.jnt_qposadr[model.joint(j).id] for j in robot.GRIPPER_JOINTS[s]]
                             for s in self.ik.sides}
         self.gripper = {s: robot.GRIPPER_OPEN for s in self.ik.sides}
+
+    def tracking_jumped(self, side, points, t):
+        if side in self.accepted:
+            last, last_t = self.accepted[side]
+            moved = np.linalg.norm(points - last, axis=1).max()
+            if self.jumped[side]:
+                self.jumped[side] = moved > JUMP_M
+            elif self.engaged[side]:
+                self.jumped[side] = moved > max(JUMP_M, MAX_HAND_SPEED * (t - last_t) / 1000)
+        if not self.jumped[side]:
+            self.accepted[side] = (points, t)
+        return self.jumped[side]
 
     def absolute_targets(self, msg, fresh):
         targets, elbows = {}, {}
         torso = torso_frame(msg)
         for s in self.ik.sides:
             hand, pts = msg.get(s), body_points(s, msg)
+            if fresh and hand is not None and hand["grip"] <= GRIP_ON:
+                self.jumped[s] = False
             on = (fresh and hand is not None and hand["grip"] > GRIP_ON and hand.get("tracked", True)
                   and pts is not None and torso is not None)
+            if on:
+                sh, el, wr = pts
+                on = not self.tracking_jumped(s, np.array([el - sh, wr - sh]) @ torso, msg.get("t", 0.0))
             if not on:
                 self.engaged[s] = False
                 targets[s] = self.hold[s]
                 continue
-            sh, el, wr = pts
             upper_dir = torso.T @ unit(el - sh)    # torso frame == robot world frame (fixed base)
             fore_dir = torso.T @ unit(wr - el)
             elbow = self.shoulder_pos(s) + self.upper[s] * upper_dir
@@ -208,7 +235,11 @@ class Teleop:
         return targets, elbows
 
     def step(self, msg, fresh, dt=1 / RATE):
-        if self.mode == "absolute":
+        if self.homing:
+            q = self.ik.home_step(dt).copy()
+            for s in self.ik.sides:
+                self.hold[s], self.engaged[s] = self.ik.hand_pose(s), False
+        elif self.mode == "absolute":
             targets, elbows = self.absolute_targets(msg, fresh)
             q = self.ik.step(targets, dt, elbows).copy()
         else:
@@ -248,7 +279,7 @@ class Teleop:
 
 
 def control_loop(model, data, robot, viewer=None, seconds=None, on_tick=None, mode="absolute"):
-    """on_tick(teleop, qpos) runs after every IK step (real/quest_to_real.py sends qpos to the motors)."""
+    """on_tick(teleop, qpos) runs after every IK step (real/quest_to_real.py sends qpos to the motors); true ends."""
     teleop = Teleop(model, robot, mode=mode)
     ik = teleop.ik
     print(f"mode: {teleop.mode}")
@@ -267,8 +298,8 @@ def control_loop(model, data, robot, viewer=None, seconds=None, on_tick=None, mo
         fresh = tick - msg.get("recv", -1e9) < STALE_S
         data.qpos[:] = teleop.step(msg, fresh)
         mujoco.mj_forward(model, data)
-        if on_tick is not None:
-            on_tick(teleop, data.qpos)
+        if on_tick is not None and on_tick(teleop, data.qpos):
+            break
         if viewer is not None:
             viewer.sync()
         for s in ik.sides:
@@ -280,7 +311,7 @@ def control_loop(model, data, robot, viewer=None, seconds=None, on_tick=None, mo
             server.send_frame(render(data), n, msg["seq"], tick)
         if tick - last_print > 0.5:
             last_print = tick
-            state = " ".join(f"{s[0].upper()}:{'ON ' if teleop.engaged[s] else 'off'}" for s in ik.sides)
+            state = " ".join(f"{s[0].upper()}:{'ON ' if teleop.engaged[s] else 'JUMP: re-grip' if teleop.jumped[s] else 'off'}" for s in ik.sides)
             body = "body" if msg.get("body") else "no-body"
             print(f"{state}  fresh={fresh}  {body}")
         time.sleep(max(0.0, 1 / RATE - (time.monotonic() - tick)))
@@ -288,14 +319,28 @@ def control_loop(model, data, robot, viewer=None, seconds=None, on_tick=None, mo
 
 
 def start_server_thread():
-    stop = threading.Event()
+    stop, ready = threading.Event(), threading.Event()
+    errors = []
 
     async def until_stopped():
+        ready.set()
         while not stop.is_set():
             await asyncio.sleep(0.1)
 
-    t = threading.Thread(target=lambda: asyncio.run(server.serve_quest(until_stopped())), daemon=True)
+    def serve():
+        waiter = until_stopped()
+        try:
+            asyncio.run(server.serve_quest(waiter))
+        except Exception as error:
+            waiter.close()
+            errors.append(error)
+
+    t = threading.Thread(target=serve, daemon=True)
     t.start()
+    while not ready.wait(0.05):
+        if not t.is_alive():
+            raise SystemExit(f"Quest server did not start: {errors[0]} "
+                             f"(needs {server.ROOT}/certs/cert.pem and key.pem, and port {server.PORT} free)")
     return stop
 
 
@@ -329,6 +374,21 @@ def self_check(robot):
         reach = t.upper["right"] + t.fore["right"]
         assert np.allclose(targets["right"].translation(), t.shoulder_pos("right") + [reach, 0, 0], atol=1e-6)
         assert "left" not in elbows   # left controller missing -> left arm holds
+
+    def arms(right_wrist, t_ms, grip=1.0, right_elbow=(0.2, 1.4, -0.3)):
+        return {"t": t_ms, "right": {"pos": [0.2, 1.4, -0.6], "quat": [0, 0, 0, 1], "grip": grip, "tracked": True},
+                "body": {"left": {"arm-upper": [-0.2, 1.4, 0], "arm-lower": [-0.2, 1.4, -0.3], "hand-wrist": [-0.2, 1.4, -0.6]},
+                         "right": {"arm-upper": [0.2, 1.4, 0], "arm-lower": list(right_elbow), "hand-wrist": right_wrist}}}
+
+    g = Teleop(robot.load_model(), robot)
+    near, far = [0.2, 1.4, -0.6], [0.2, 1.8, -0.3]
+    follow = lambda *args, **kw: "right" in g.absolute_targets(arms(*args, **kw), True)[1]
+    assert follow(near, 0) and follow([0.2, 1.45, -0.6], 20)     # normal motion
+    assert not follow(far, 40) and not follow(far, 1000)         # jump: hold, also when it lasts
+    assert follow(near, 1020)                                    # back where it was: follow again
+    assert not follow(far, 1040) and not follow(far, 1060, grip=0.0) and follow(far, 1080)   # re-grip accepts it
+    assert not follow(far, 1100, right_elbow=(0.2, 1.4, 0))      # elbow on the shoulder: hold
+    assert np.isfinite(g.step(arms(far, 1120, right_elbow=(0.2, 1.4, 0)), True)).all()
 
     # Trigger fully pressed closes that hand's gripper; the other hand stays open.
     q = t.step({"right": {"pos": [0, 1, 0], "quat": [0, 0, 0, 1], "grip": 0, "trigger": 1.0}}, True)
@@ -364,6 +424,7 @@ if __name__ == "__main__":
     stop = start_server_thread()
     model = robot.load_model()
     data = mujoco.MjData(model)
+    code = 1
     try:
         if args.headless is not None:   # for testing with a fake client
             ik = control_loop(model, data, robot, seconds=args.headless, mode=mode)
@@ -372,10 +433,15 @@ if __name__ == "__main__":
         else:
             with mujoco.viewer.launch_passive(model, data) as viewer:
                 control_loop(model, data, robot, viewer, mode=mode)
+        code = 0
+    except KeyboardInterrupt:
+        code = 130
+    except Exception:
+        traceback.print_exc()
     finally:
         stop.set()
         sys.stdout.flush()
         # ponytail: the MuJoCo 4.0.1 passive viewer segfaults during interpreter shutdown
         # (even with no renderer). All work is done and the log is line-buffered, so skip
         # shutdown. Drop this once a MuJoCo release exits cleanly.
-        os._exit(0)
+        os._exit(code)

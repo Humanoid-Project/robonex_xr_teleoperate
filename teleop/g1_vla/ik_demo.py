@@ -7,7 +7,6 @@ The IK pose drives the position servos; the real hand is measured against it.
 import sys
 import time
 
-import mink
 import mujoco
 import mujoco.viewer
 import numpy as np

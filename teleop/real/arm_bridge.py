@@ -3,14 +3,16 @@
 
 Based on robonex_rl_lab deploy/etc/mujoco_real_bridge/mujoco_to_real.py (f7f064e), --remote mode only:
 arms only (no legs, no foot roll), no MuJoCo (limits and names from robonex-sdk-python), teleop speed, and a
-stop request lowers the arms (zero, then hanging straight down) before the motors are stopped.
+stop near zero lowers the arms (zero, then hanging straight down) before the motors are stopped.
 
   python arm_bridge.py --remote <laptop IP>             # laptop runs real/quest_to_real.py
   python arm_bridge.py --remote <laptop IP> --dry-run   # print the plan, open no CAN bus
 
-Stop: Ctrl-C (or the SSH session closing) moves the arms to zero, then hanging down, then brakes and stops.
-Ctrl-C again during that move stops at once. Overspeed or tracking-error safety stops first brake and hold the
-arms where they are, then lower them the same way; every other safety stop stops at once.
+Stop: press q on the laptop. Its IK brings the arms to zero clear of the body, then this program lowers them to
+hanging down, brakes and stops. The moves here do not check collisions, so Ctrl-C (or the SSH session closing) and
+overspeed / tracking-error safety stops lower the arms only when they are within NEAR_ZERO_DEG of zero. Elsewhere
+the arms hold ("parked") until q on the laptop, or Ctrl-C again, which stops at once (the arms may drop).
+Every other safety stop stops at once.
 """
 from __future__ import annotations
 
@@ -83,7 +85,7 @@ REST_POSE_DEG = {
 REST_POSE = {mid: math.radians(REST_POSE_DEG.get(JOINT_MAP[mid], 0.0)) for ids in ARM_IDS.values() for mid in ids}
 
 # Safety stops that leave the motors healthy (an arm snagged and sprang, or fell behind): brake to a hold where it
-# is, then lower the arms like a stop request. Every other stop (feedback lost, run mode, NaN, temperature,
+# is, then lower the arms or park like a stop request. Every other stop (feedback lost, run mode, NaN, temperature,
 # joint range, foreign controller, or any fault during the lowering) stops at once.
 SOFT_FAULTS = ("overspeed", "tracking error is too large")
 FAULT_SETTLE_SPEED = 0.5   # rad/s: every motor below this counts as held still
@@ -91,12 +93,15 @@ FAULT_SETTLE_TIMEOUT = 1.5
 FAULT_HOLD_TIME = 0.5      # s held still before lowering
 
 ZERO_SETTLE_TIMEOUT = 5.0
+NEAR_ZERO_DEG = 5.0
 STATUS_PERIOD = 0.1
 STATE_NOTES = {
     "waiting": "no targets yet; holding the current position",
     "holding": f"no new targets for {TARGET_HOLD_AFTER:g} s; holding the current position",
     "syncing": "waiting for the laptop to match the robot's current command before tracking resumes",
     "tracking": "tracking the teleop targets",
+    "parked": "holding; press q on the laptop to bring the arms to zero and stop",
+    "homing": "following the laptop to zero before the stop",
 }
 
 
@@ -153,8 +158,10 @@ def print_plan(args, motor_ids, hard_limits):
           f"tracking-error stop {args.max_error_deg:g} deg")
     print(f"zero moves  : {ZERO_SPEED:.3f} rad/s, accel {ZERO_ACCEL:.3f} rad/s^2")
     print(f"link loss   : hold after {TARGET_HOLD_AFTER:g} s without new targets, resume after the laptop syncs")
-    print("stop        : Ctrl-C moves the arms to zero, then hanging down, then stops; Ctrl-C again stops at once")
-    print("safety stop : overspeed / tracking error -> hold, then lower the arms; any other fault -> stop at once")
+    print("stop        : q on the laptop: zero clear of the body, then hanging down, then motors off")
+    print(f"              Ctrl-C: the same lowering within {NEAR_ZERO_DEG:g} deg of zero, else hold and wait for q; "
+          "Ctrl-C again stops at once")
+    print("safety stop : overspeed / tracking error -> like Ctrl-C; any other fault -> stop at once")
     print_motor_table(args, motor_ids, hard_limits)
 
 
@@ -286,8 +293,13 @@ def fresh_targets(received, stamp, now, motor_ids, command_limits):
     return targets
 
 
-def track(motors, hubs, motor_ids, commands, limiters, hard_limits, command_limits, args, box, report):
-    """Unchanged from mujoco_to_real.py apart from roll pairs; returns only by exception (Ctrl-C or safety)."""
+def near_zero(commands):
+    return all(abs(wrap_to_pi(value)) <= math.radians(NEAR_ZERO_DEG) for value in commands.values())
+
+
+def track(motors, hubs, motor_ids, commands, limiters, hard_limits, command_limits, args, box, report, parked=False):
+    """From mujoco_to_real.py without roll pairs. Returns on the laptop's stop flag near zero, otherwise ends only
+    by exception (Ctrl-C or safety). parked: follow only packets flagged homing."""
     period = 1.0 / args.rate
     next_tick = time.monotonic()
     last_tick = next_tick
@@ -304,14 +316,19 @@ def track(motors, hubs, motor_ids, commands, limiters, hard_limits, command_limi
         if reason:
             raise RuntimeError("Safety stop: " + reason)
 
-        received, stamp, _session, _closed = box.latest()
+        received, stamp, homing, stop = box.snapshot()
         live = fresh_targets(received, stamp, now, motor_ids, command_limits)
+        if stop and live is not None and near_zero(commands):
+            return
+        if parked and not homing:
+            live = None
 
         if armed and live is None:
             armed = False
         if not armed:
             if hold is None:
-                hold = {mid: limiters[mid].position for mid in motor_ids}
+                hold = {mid: align_angle(limiters[mid].position, clamp(wrap_to_pi(limiters[mid].position),
+                                                                      *command_limits[mid])) for mid in motor_ids}
                 box.set_sync({JOINT_MAP[mid]: wrap_to_pi(hold[mid]) for mid in motor_ids})
             if live is not None and all(
                 abs(wrap_to_pi(live[mid] - hold[mid])) <= ARM_TOLERANCE_RAD for mid in motor_ids
@@ -322,10 +339,11 @@ def track(motors, hubs, motor_ids, commands, limiters, hard_limits, command_limi
 
         if armed:
             targets = live
-            current = "tracking"
+            current = "homing" if parked else "tracking"
         else:
             targets = dict(hold)
-            current = "waiting" if stamp is None else ("holding" if live is None else "syncing")
+            current = ("parked" if parked else "waiting" if stamp is None
+                       else "holding" if live is None else "syncing")
         if current != state:
             state = current
             print(f"[{time.strftime('%H:%M:%S')}] {STATE_NOTES[state]}")
@@ -403,6 +421,49 @@ def return_to_rest(motors, hubs, commands, hard_limits, args, receiver, why="Sto
         print(f"Lowering the arms ended: {error}")
 
 
+def is_soft(error):
+    return any(word in str(error) for word in SOFT_FAULTS)
+
+
+def hold_after_fault(motors, hubs, hard_limits, args, receiver, error):
+    print(f"\n{error}\nHolding the arms where they are.")
+    receiver.set_idle("parked", f"{error} | holding")
+    found = re.search(r"ID (\d+) overspeed", str(error))   # tracking-error stops get no exemption
+    return settle_after_fault(motors, hubs, hard_limits, args, int(found.group(1)) if found else None)
+
+
+def finish(motors, hubs, motor_ids, commands, hard_limits, command_limits, args, box, receiver, report, why):
+    """Lower the arms if they are near zero, else hold until the laptop has brought them there."""
+    while not near_zero(commands):
+        print(f"\n{why}: the arms are away from zero, so they HOLD here with the motors on.\n"
+              "  q on the laptop        : bring them to zero clear of the body, lower them, stop\n"
+              "  support the arms, Ctrl-C: stop at once (the arms may drop)")
+        box.set_sync(None)
+        receiver.set_idle(None)
+        limiters = {mid: AxisLimiter(commands[mid]) for mid in motor_ids}
+        try:
+            track(motors, hubs, motor_ids, commands, limiters, hard_limits, command_limits, args, box, report,
+                  parked=True)
+        except KeyboardInterrupt:
+            print("Second stop request: stopping at once.")
+            return
+        except RuntimeError as error:
+            if not is_soft(error):
+                print(error)
+                return
+            try:
+                commands.update(hold_after_fault(motors, hubs, hard_limits, args, receiver, error))
+            except KeyboardInterrupt:
+                print("Second stop request: stopping at once.")
+                return
+            except RuntimeError as hold_error:
+                print(hold_error)
+                return
+            why = "After the safety stop"
+    box.set_sync(None)
+    return_to_rest(motors, hubs, commands, hard_limits, args, receiver, why=why)
+
+
 def run_session(args, motor_ids, hard_limits, command_limits, box, receiver):
     """One enable..stop cycle. Returns None after a stop request, or the reason of a safety stop."""
     buses, motors, hubs = {}, {}, {}
@@ -442,26 +503,28 @@ def run_session(args, motor_ids, hard_limits, command_limits, box, receiver):
             print("\nHardware tracking is active. Hold grip on a Quest controller to move that arm.")
             tracking = True
             track(motors, hubs, motor_ids, commands, limiters, hard_limits, command_limits, args, box, report)
+            tracking = False
+            finish(motors, hubs, motor_ids, commands, hard_limits, command_limits, args, box, receiver, report,
+                   "Stop from the laptop")
+            return None
         except KeyboardInterrupt:
             if tracking:
-                box.set_sync(None)
-                return_to_rest(motors, hubs, commands, hard_limits, args, receiver)
+                finish(motors, hubs, motor_ids, commands, hard_limits, command_limits, args, box, receiver, report,
+                       "Stop requested")
             return None
         except RuntimeError as error:
-            if tracking and any(word in str(error) for word in SOFT_FAULTS):
+            if tracking and is_soft(error):
                 box.set_sync(None)
-                print(f"\n{error}\nHolding the arms where they are.")
-                receiver.set_idle("stopping", f"{error} | holding, then lowering the arms")
-                found = re.search(r"ID (\d+) overspeed", str(error))   # tracking-error stops get no exemption
                 try:
-                    held = settle_after_fault(motors, hubs, hard_limits, args, int(found.group(1)) if found else None)
+                    commands.update(hold_after_fault(motors, hubs, hard_limits, args, receiver, error))
                 except KeyboardInterrupt:
                     print("Second stop request: stopping at once.")
                     raise error from None
                 except RuntimeError as hold_error:
                     print(hold_error)
                     raise error from None
-                return_to_rest(motors, hubs, held, hard_limits, args, receiver, why="After the safety stop")
+                finish(motors, hubs, motor_ids, commands, hard_limits, command_limits, args, box, receiver, report,
+                       "After the safety stop")
             raise
         finally:
             # brake_and_stop first: it masks Ctrl-C / SIGTERM / SIGHUP itself, so nothing may run before it
@@ -525,8 +588,31 @@ def run(args):
         receiver.close()
 
 
+class SafeOutput:
+    """A closed SSH terminal makes print() raise; that must not end a hold or a lowering."""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def write(self, text):
+        try:
+            return self.stream.write(text)
+        except (OSError, ValueError):
+            return len(text)
+
+    def flush(self):
+        try:
+            self.stream.flush()
+        except (OSError, ValueError):
+            pass
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
 def main(argv=None):
     args = parse_args(argv)
+    sys.stdout = SafeOutput(sys.stdout)
     previous = install_stop_signals()   # SIGTERM / SIGHUP (SSH closed) act like Ctrl-C
     try:
         run(args)

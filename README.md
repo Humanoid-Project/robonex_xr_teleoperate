@@ -34,14 +34,20 @@ Quest 3 browser (WebXR) <-- Wi-Fi --> laptop (IK, MuJoCo) -- UDP --> robot compu
 
 ## 1.1 📥 Laptop
 
+Python 3.12 or newer is required. [uv](https://docs.astral.sh/uv/) installs it next to the system Python (Ubuntu 22.04 ships 3.10):
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh   # once, then open a new terminal
+```
+
 ```bash
 cd ~/humanoid_project
 git clone https://github.com/Humanoid-Project/robonex_description.git   # robot model, read from the sibling folder
 git clone https://github.com/Humanoid-Project/robonex_xr_teleoperate.git
 cd robonex_xr_teleoperate
-python3 -m venv .venv          # Python 3.12 or newer
+uv venv --python 3.12 .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+uv pip install -r requirements.txt
 ```
 
 ## 1.2 🔐 Certificate and password
@@ -103,6 +109,8 @@ python teleop_arm.py --arm g1      # Unitree G1 + Dex1
 | Trigger | Closes the gripper (G1 only) |
 
 > **Note:** One headset can connect at a time.
+>
+> If the terminal shows `JUMP: re-grip`, tracking jumped and that arm is holding. Release grip and hold it again.
 
 ## 2.2 🧪 Check Without the Quest
 
@@ -125,6 +133,7 @@ Close the MuJoCo viewer.
 ## 3.1 📥 Robot Computer Setup
 
 ```bash
+git clone https://github.com/Humanoid-Project/robonex_xr_teleoperate.git
 cd robonex_xr_teleoperate/teleop/real
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ```
@@ -153,7 +162,7 @@ Then press Enter on the robot computer after its checks, and connect the Quest a
 | :--- | :--- |
 | Speed and acceleration limit | 3.0 rad/s, 15 rad/s² (0.5 rad/s for moves to zero) |
 | No new targets for 0.5 s | Hold the current position |
-| Overspeed (5.0 rad/s) or tracking error (12°) | Hold, then lower the arms and stop |
+| Overspeed (5.0 rad/s) or tracking error (12°) | Hold, then the same as Ctrl-C |
 | Any other fault | Stop at once |
 
 > **Note:** Wi-Fi power save on the laptop adds 100-250 ms stalls. Turn it off, then reconnect:
@@ -161,8 +170,14 @@ Then press Enter on the robot computer after its checks, and connect the Quest a
 
 ## 3.3 🔚 Exit
 
-Press **Ctrl-C** on the robot computer. The arms move to zero, hang down, and the motors stop.
-Press **Ctrl-C** again to stop at once; the arms may drop.
+Press **q** on the laptop (viewer or terminal). The arms move to zero clear of the body, hang down, and the motors stop.
+
+**Ctrl-C** on the robot computer lowers the arms only when they are within 5° of zero. Elsewhere they hold with the motors on:
+
+- Press **q** on the laptop to bring them down.
+- Or support the arms and press **Ctrl-C** again to stop at once; the arms may drop.
+
+> **Note:** Closing the viewer does not stop the motors; the robot holds its position.
 
 # 4. 🗺️ Codebase Overview
 
@@ -200,6 +215,10 @@ robonex_xr_teleoperate/
 
 See the [device document](Device.md).
 
-# 6. 📄 License
+# 6. 🙏 Acknowledgements
+
+- https://github.com/unitreerobotics/xr_teleoperate
+
+# 7. 📄 License
 
 Licensed under the [Apache License 2.0](LICENSE). Copyright 2026 RoboNex. See [NOTICE](NOTICE).

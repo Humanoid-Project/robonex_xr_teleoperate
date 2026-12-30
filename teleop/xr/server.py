@@ -49,6 +49,9 @@ def send_frame(jpeg, frame_id, pose_seq, tick):
     for ws, pending in list(clients.items()):
         if pending is None or pending.done():
             frames[frame_id] = (pose_seq, tick, time.monotonic())
+            if len(frames) > 2000:
+                for k in list(frames)[:1000]:
+                    frames.pop(k, None)
             meta = {"frame": frame_id, "pose_seq": pose_seq}
             clients[ws] = asyncio.run_coroutine_threadsafe(_send(ws, meta, jpeg), loop)
 

@@ -87,7 +87,8 @@ class ArmIK:
                 tasks.append(self.elbow[s])
         v = mink.solve_ik(self.config, tasks, dt, "daqp",
                           limits=self.limits, constraints=[self.freeze])
-        self.config.integrate_inplace(v, dt)
+        if np.isfinite(v).all():
+            self.config.integrate_inplace(v, dt)
         return self.config.q
 
 
